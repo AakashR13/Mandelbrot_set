@@ -65,14 +65,13 @@ __device__ int dwell(int x, int y) {
     return iter;
 }
 
-// One thread per pixel. `colors` points at the first pixel of this chunk;
-// `offset` is that pixel's index in the whole image.
+// One thread per pixel, 2D grid of 2D blocks (block shape chosen by the host).
 template <int P, class Real>
-__global__ void basic_kernel(dwell_t* colors, size_t offset, size_t count) {
-    const size_t tix = static_cast<size_t>(blockDim.x) * blockIdx.x + threadIdx.x;
-    if (tix >= count) return;
-    const size_t g = offset + tix;
-    colors[tix] = dwell<P, Real>(static_cast<int>(g % d_params.width), static_cast<int>(g / d_params.width));
+__global__ void basic_kernel(dwell_t* colors) {
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= d_params.width || y >= d_params.height) return;
+    colors[static_cast<size_t>(y) * d_params.width + x] = static_cast<dwell_t>(dwell<P, Real>(x, y));
 }
 
 // ---------------------------------------------------------------------------
@@ -83,11 +82,14 @@ __global__ void basic_kernel(dwell_t* colors, size_t offset, size_t count) {
 // ---------------------------------------------------------------------------
 struct Rect { int x0, y0, w, h; };
 
-constexpr int MS_INIT_DIV  = 16;   // initial grid: 16 x 16 rectangles
-constexpr int MS_SUBDIV    = 4;    // each split makes 4 x 4 children
-constexpr int MS_MIN_SIZE  = 32;   // rectangles this small are computed per pixel
-constexpr int MS_MAX_LEVEL = 8;    // safety cap on recursion depth
-constexpr int MS_THREADS   = 256;
+// Tunable parameters (defaults chosen by tools/tune.py; see reports/tuning.md).
+struct MsConfig {
+    int init_div = 32;   // initial grid: init_div x init_div rectangles
+    int subdiv   = 4;    // each split makes subdiv x subdiv children
+    int min_size = 32;   // rectangles this small are computed per pixel
+    int threads  = 128;  // threads per block (one block per rectangle)
+};
+constexpr int MS_MAX_LEVEL = 12;   // safety cap on recursion depth
 
 constexpr int MS_UNSET = -2;       // no border dwell seen yet
 constexpr int MS_DIFF  = -1;       // border dwells differ
@@ -103,7 +105,8 @@ __device__ __forceinline__ void ms_store(dwell_t* colors, int x, int y, int d) {
 }
 
 template <int P, class Real>
-__global__ void ms_level(dwell_t* colors, const Rect* in, Rect* out, int* n_out, bool last) {
+__global__ void ms_level(dwell_t* colors, const Rect* in, Rect* out, int* n_out, bool last,
+                         int subdiv, int min_size) {
     const Rect r = in[blockIdx.x];
     const int t = threadIdx.x;
 
@@ -149,20 +152,20 @@ __global__ void ms_level(dwell_t* colors, const Rect* in, Rect* out, int* n_out,
         // 2a. Uniform border: fill the interior.
         for (int p = t; p < iw * ih; p += blockDim.x)
             ms_store(colors, r.x0 + 1 + p % iw, r.y0 + 1 + p / iw, common);
-    } else if (last || r.w <= MS_MIN_SIZE || r.h <= MS_MIN_SIZE) {
+    } else if (last || r.w <= min_size || r.h <= min_size) {
         // 2b. Small enough: compute every interior pixel.
         for (int p = t; p < iw * ih; p += blockDim.x) {
             const int x = r.x0 + 1 + p % iw, y = r.y0 + 1 + p / iw;
             ms_store(colors, x, y, dwell<P, Real>(x, y));
         }
     } else if (t == 0) {
-        // 2c. Subdivide into MS_SUBDIV x MS_SUBDIV children for the next level.
-        const int base = atomicAdd(n_out, MS_SUBDIV * MS_SUBDIV);
-        for (int j = 0; j < MS_SUBDIV; j++) {
-            for (int i = 0; i < MS_SUBDIV; i++) {
-                const int x0 = r.x0 + i * r.w / MS_SUBDIV, x1 = r.x0 + (i + 1) * r.w / MS_SUBDIV;
-                const int y0 = r.y0 + j * r.h / MS_SUBDIV, y1 = r.y0 + (j + 1) * r.h / MS_SUBDIV;
-                out[base + j * MS_SUBDIV + i] = Rect{x0, y0, x1 - x0, y1 - y0};
+        // 2c. Subdivide into subdiv x subdiv children for the next level.
+        const int base = atomicAdd(n_out, subdiv * subdiv);
+        for (int j = 0; j < subdiv; j++) {
+            for (int i = 0; i < subdiv; i++) {
+                const int x0 = r.x0 + i * r.w / subdiv, x1 = r.x0 + (i + 1) * r.w / subdiv;
+                const int y0 = r.y0 + j * r.h / subdiv, y1 = r.y0 + (j + 1) * r.h / subdiv;
+                out[base + j * subdiv + i] = Rect{x0, y0, x1 - x0, y1 - y0};
             }
         }
     }

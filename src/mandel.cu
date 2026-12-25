@@ -18,35 +18,33 @@
 //   float   - basic kernel in single precision
 //   silver-float - Mariani-Silver in single precision
 
-constexpr int THREADS = 256;
-
 enum class Mode { Basic, Silver, Float, SilverFloat };
 
-static size_t blocks_for(size_t n) { return (n + THREADS - 1) / THREADS; }
-
-template <int P>
 // Launch the compute only; fractal() copies the result back and times both parts.
-static void run_basic(dwell_t* d_colors, size_t n, bool use_float) {
+template <int P>
+static void run_basic(dwell_t* d_colors, int width, int height, const Options& opt, bool use_float) {
+    const dim3 block(opt.block_x, opt.block_y);
+    const dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
     if (use_float)
-        basic_kernel<P, float><<<blocks_for(n), THREADS>>>(d_colors, 0, n);
+        basic_kernel<P, float><<<grid, block>>>(d_colors);
     else
-        basic_kernel<P, double><<<blocks_for(n), THREADS>>>(d_colors, 0, n);
+        basic_kernel<P, double><<<grid, block>>>(d_colors);
     CUDA_CHECK(cudaGetLastError());
 }
 
 template <int P>
-static void run_silver(dwell_t* d_colors, int width, int height, bool use_float) {
-    // Children are only made from rectangles wider/taller than MS_MIN_SIZE, so
-    // every rectangle is at least MS_MIN_SIZE / MS_SUBDIV pixels per side.
-    const int min_side = MS_MIN_SIZE / MS_SUBDIV;
+static void run_silver(dwell_t* d_colors, int width, int height, const MsConfig& ms, bool use_float) {
+    // Children are only made from rectangles wider/taller than min_size, so
+    // every rectangle is at least min_size / subdiv pixels per side.
+    const int min_side = std::max(1, ms.min_size / ms.subdiv);
     const size_t capacity = static_cast<size_t>(width / min_side + 1) * (height / min_side + 1)
-                          + MS_INIT_DIV * MS_INIT_DIV;
+                          + static_cast<size_t>(ms.init_div) * ms.init_div;
 
     std::vector<Rect> init;
-    for (int j = 0; j < MS_INIT_DIV; j++)
-        for (int i = 0; i < MS_INIT_DIV; i++) {
-            const int x0 = i * width / MS_INIT_DIV,  x1 = (i + 1) * width / MS_INIT_DIV;
-            const int y0 = j * height / MS_INIT_DIV, y1 = (j + 1) * height / MS_INIT_DIV;
+    for (int j = 0; j < ms.init_div; j++)
+        for (int i = 0; i < ms.init_div; i++) {
+            const int x0 = i * width / ms.init_div,  x1 = (i + 1) * width / ms.init_div;
+            const int y0 = j * height / ms.init_div, y1 = (j + 1) * height / ms.init_div;
             if (x1 > x0 && y1 > y0) init.push_back(Rect{x0, y0, x1 - x0, y1 - y0});
         }
 
@@ -62,9 +60,9 @@ static void run_silver(dwell_t* d_colors, int width, int height, bool use_float)
         CUDA_CHECK(cudaMemset(d_n_out, 0, sizeof(int)));
         const bool last = level == MS_MAX_LEVEL - 1;
         if (use_float)
-            ms_level<P, float><<<n, MS_THREADS>>>(d_colors, d_in, d_out, d_n_out, last);
+            ms_level<P, float><<<n, ms.threads>>>(d_colors, d_in, d_out, d_n_out, last, ms.subdiv, ms.min_size);
         else
-            ms_level<P, double><<<n, MS_THREADS>>>(d_colors, d_in, d_out, d_n_out, last);
+            ms_level<P, double><<<n, ms.threads>>>(d_colors, d_in, d_out, d_n_out, last, ms.subdiv, ms.min_size);
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaMemcpy(&n, d_n_out, sizeof(int), cudaMemcpyDeviceToHost));
         if (static_cast<size_t>(n) > capacity) {
@@ -83,6 +81,9 @@ template <int P>
 static void fractal(window<int>& scr, window<double>& fract, Mode mode, const Options& opt,
                     const std::string& variant, const std::string& name) {
     FractalParams h_params(scr, fract, kDefaultIter);
+    MsConfig ms_cfg;
+    ms_cfg.init_div = opt.ms_init; ms_cfg.subdiv = opt.ms_subdiv;
+    ms_cfg.min_size = opt.ms_min;   ms_cfg.threads = opt.ms_threads;
     CUDA_CHECK(cudaMemcpyToSymbol(d_params, &h_params, sizeof(FractalParams)));
     const size_t n = scr.size();
     // Pinned host buffer for the result. Allocated outside the timed region, like
@@ -102,10 +103,10 @@ static void fractal(window<int>& scr, window<double>& fract, Mode mode, const Op
     CUDA_CHECK(cudaMalloc(&d_colors, n * sizeof(dwell_t)));
     CUDA_CHECK(cudaEventRecord(ev_start));
     switch (mode) {
-        case Mode::Basic:       run_basic<P>(d_colors, n, false); break;
-        case Mode::Float:       run_basic<P>(d_colors, n, true);  break;
-        case Mode::Silver:      run_silver<P>(d_colors, scr.width(), scr.height(), false); break;
-        case Mode::SilverFloat: run_silver<P>(d_colors, scr.width(), scr.height(), true);  break;
+        case Mode::Basic:       run_basic<P>(d_colors, scr.width(), scr.height(), opt, false); break;
+        case Mode::Float:       run_basic<P>(d_colors, scr.width(), scr.height(), opt, true);  break;
+        case Mode::Silver:      run_silver<P>(d_colors, scr.width(), scr.height(), ms_cfg, false); break;
+        case Mode::SilverFloat: run_silver<P>(d_colors, scr.width(), scr.height(), ms_cfg, true);  break;
     }
     CUDA_CHECK(cudaEventRecord(ev_computed));
     CUDA_CHECK(cudaMemcpy(h_colors, d_colors, n * sizeof(dwell_t), cudaMemcpyDeviceToHost));

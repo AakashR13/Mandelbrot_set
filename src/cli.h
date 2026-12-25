@@ -1,6 +1,7 @@
 #ifndef CLI_H
 #define CLI_H
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -15,6 +16,10 @@ struct Options {
     std::string out = ".";       // --out DIR: write DIR/res and DIR/reports
     bool save_image = true;      // --no-save: skip the colour PNG (for timing runs)
     bool save_counts = false;    // --save-counts: write raw counts as 16-bit PNG to res/counts/
+
+    // Tuning (defaults chosen by tools/tune.py; see reports/tuning.md)
+    int block_x = 256, block_y = 1;                        // --block XxY: basic kernel block shape
+    int ms_init = 32, ms_subdiv = 4, ms_min = 32, ms_threads = 128;  // --ms-init/--ms-subdiv/--ms-min/--ms-threads
 
     std::string res(const std::string& file) const { return out + "/res/" + file; }
     std::string counts(const std::string& file) const { return out + "/res/counts/" + file; }
@@ -33,6 +38,14 @@ inline Options parse_options(int argc, char** argv, const char* usage) {
         else if (a == "--out")  o.out = value();
         else if (a == "--no-save") o.save_image = false;
         else if (a == "--save-counts") o.save_counts = true;
+        else if (a == "--block") {
+            const std::string v = value();
+            if (std::sscanf(v.c_str(), "%dx%d", &o.block_x, &o.block_y) != 2) { std::cerr << "--block wants XxY" << std::endl; std::exit(1); }
+        }
+        else if (a == "--ms-init")    o.ms_init = std::atoi(value().c_str());
+        else if (a == "--ms-subdiv")  o.ms_subdiv = std::atoi(value().c_str());
+        else if (a == "--ms-min")     o.ms_min = std::atoi(value().c_str());
+        else if (a == "--ms-threads") o.ms_threads = std::atoi(value().c_str());
         else if (a == "-h" || a == "--help") { std::cout << usage << std::endl; std::exit(0); }
         else if (!a.empty() && a[0] != '-' && o.mode.empty()) o.mode = a;
         else { std::cerr << "Unknown option " << a << "\n" << usage << std::endl; std::exit(1); }
