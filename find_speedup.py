@@ -1,94 +1,122 @@
-import subprocess
-import re
+"""Build every path at one image size, time it over several trials, check its
+output against the CPU reference, and write reports/speedup_report.md.
+
+Usage: python find_speedup.py [--size 8192] [--trials 10]
+"""
+import argparse
+import csv
+import datetime
 import os
+import statistics
+import subprocess
+import sys
 
-gpu_report = "./reports/fractal_details_GPU.txt"
-cpu_report = "./reports/fractal_details_CPU.txt"
+import similarity
 
-def find_time(file_path):
-    with open(file_path, 'r') as file:
-        content = file.read()
-    
-    # Regular expression to find "Time to generate" values
-    time_pattern = re.compile(r"Time to generate:\s*([\d\.]+)\s*ms")
-    
-    # Find all occurrences of the pattern
-    times = time_pattern.findall(content)
-    
-    # Convert the extracted times to float
-    times = [float(time) for time in times]
-    
+TIMINGS = "./reports/timings.csv"
+REPORT = "./reports/speedup_report.md"
+FRACTALS = ["mandelbrot", "triple_mandelbrot"]
+
+# (variant label, command, extra environment)
+VARIANTS = [
+    ("cpu-1t", ["./bin/mandelbrot_nonacc"], {"OMP_NUM_THREADS": "1"}),
+    ("cpu-{n}t", ["./bin/mandelbrot_nonacc"], {}),
+    ("gpu-basic", ["./bin/mandelbrot_acc", "basic"], {}),
+    ("gpu-streams", ["./bin/mandelbrot_acc", "streams"], {}),
+    ("gpu-silver", ["./bin/mandelbrot_acc", "silver"], {}),
+    ("gpu-float", ["./bin/mandelbrot_acc", "float"], {}),
+]
+
+DESCRIPTIONS = {
+    "cpu-1t": "CPU, 1 thread",
+    "cpu-{n}t": "CPU, OpenMP, all threads",
+    "gpu-basic": "GPU, one thread per pixel (double)",
+    "gpu-streams": "GPU, basic kernel over 8 streams, copies overlapped",
+    "gpu-silver": "GPU, Mariani-Silver subdivision (double)",
+    "gpu-float": "GPU, basic kernel in single precision",
+}
+
+
+def run(cmd, env=None):
+    result = subprocess.run(cmd, env={**os.environ, **(env or {})})
+    if result.returncode != 0:
+        sys.exit(f"Command failed ({result.returncode}): {' '.join(cmd)}")
+
+
+def gpu_name():
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                             capture_output=True, text=True, check=True).stdout
+        return out.strip().splitlines()[0]
+    except (OSError, subprocess.CalledProcessError, IndexError):
+        return "unknown GPU"
+
+
+def read_timings():
+    times = {}
+    with open(TIMINGS) as f:
+        for variant, fractal, _size, ms in csv.reader(f):
+            times.setdefault((variant, fractal), []).append(float(ms))
     return times
 
-N_TRIALS = 10
-subprocess.run(["make", "clean"])
-subprocess.run(["make", "prepare"])
-subprocess.run(["make", "build"])
-subprocess.run(["make", "build-gpu"])
 
-cpu_times = []
-gpu_times = []
-speedups = []
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--size", type=int, default=8192, help="image width and height in pixels")
+    parser.add_argument("--trials", type=int, default=10, help="runs per variant")
+    args = parser.parse_args()
 
-for i in range(N_TRIALS):
-    print(f"\nITERATION {i}\n---------------------")
-    subprocess.run(["make", "execution"])
-    # subprocess.run(["make", "run-gpu"])
-    
-    cpu_time = find_time(cpu_report)
-    gpu_time = find_time(gpu_report)
+    run(["make", f"SIZE={args.size}", "build", "build-gpu"])
+    os.makedirs("./res", exist_ok=True)
+    os.makedirs("./reports", exist_ok=True)
+    if os.path.exists(TIMINGS):
+        os.remove(TIMINGS)
 
-    # Debug print statements to check the values
-    # print(f"CPU times: {cpu_time}")
-    # print(f"GPU times: {gpu_time}")
-    
-    if len(cpu_time) == 2 and len(gpu_time) == 2:  # Ensure there are exactly two times
-        cpu_times.append(cpu_time)
-        gpu_times.append(gpu_time)
-        speedups.append([cpu / gpu for cpu, gpu in zip(cpu_time, gpu_time)])
-        print(f"Speedups:\tMandelbrot: {speedups[-1][0]}\tTriple Mandelbrot: {speedups[-1][1]}")
-    else:
-        print("Error: Mismatch in expected number of timing values.")
-    os.remove(gpu_report)
-    os.remove(cpu_report)
-    print("---------------------")
+    n_threads = os.cpu_count()
+    labels = [v[0].format(n=n_threads) for v in VARIANTS]
+    for trial in range(1, args.trials + 1):
+        print(f"\n--- Trial {trial}/{args.trials} ---", flush=True)
+        for _label, cmd, env in VARIANTS:
+            run(cmd, env)
 
-# Calculate average speedup
-if speedups:  # Ensure there is data in speedups before processing
-    average_speedup = [sum(x)/len(x) for x in zip(*speedups)]
-else:
-    average_speedup = [0, 0]  # Default to 0 if no data
+    print("\n--- Checking images ---", flush=True)
+    diffs = similarity.main()
 
-# Calculate average times for CPU and GPU
-if cpu_times and gpu_times:  # Ensure there is data in cpu_times and gpu_times before processing
-    average_cpu_times = [sum(x)/len(x) for x in zip(*cpu_times)]
-    average_gpu_times = [sum(x)/len(x) for x in zip(*gpu_times)]
-else:
-    average_cpu_times = [0, 0]  # Default to 0 if no data
-    average_gpu_times = [0, 0]  # Default to 0 if no data
+    times = read_timings()
+    lines = [
+        "# Speedup report",
+        "",
+        f"- Image: {args.size} x {args.size}, {args.trials} trials per variant",
+        f"- GPU: {gpu_name()}; CPU threads: {n_threads}",
+        f"- Date: {datetime.date.today().isoformat()}",
+        "- GPU times include device allocation and the copy back to the host; image saving is excluded.",
+        "- \"% px differ\" compares each image with the cpu-1t image, pixel by pixel.",
+        "",
+    ]
+    for fractal in FRACTALS:
+        base1 = statistics.mean(times[("cpu-1t", fractal)])
+        baseN = statistics.mean(times[(f"cpu-{n_threads}t", fractal)])
+        lines += [
+            f"## {fractal}",
+            "",
+            "| Variant | Description | Time (ms) | vs cpu-1t | vs cpu-%dt | %% px differ |" % n_threads,
+            "|---|---|---:|---:|---:|---:|",
+        ]
+        for (raw, _cmd, _env), label in zip(VARIANTS, labels):
+            t = times[(label, fractal)]
+            mean = statistics.mean(t)
+            sd = statistics.stdev(t) if len(t) > 1 else 0.0
+            diff = "ref" if label == "cpu-1t" else f"{diffs.get((fractal, label), float('nan')):.4f}"
+            lines.append(f"| {label} | {DESCRIPTIONS[raw]} | {mean:.2f} ± {sd:.2f} "
+                         f"| {base1 / mean:.1f}x | {baseN / mean:.1f}x | {diff} |")
+        lines.append("")
 
-# Prepare output
-output_lines = []
-output_lines.append("Individual Speedups per trial (Mandelbrot, Triple Mandelbrot):\n")
-for i, speedup in enumerate(speedups):
-    output_lines.append(f"Trial {i + 1}: Mandelbrot: {speedup[0]:.2f}, Triple Mandelbrot: {speedup[1]:.2f}\n")
+    text = "\n".join(lines)
+    print("\n" + text)
+    with open(REPORT, "w") as f:
+        f.write(text + "\n")
+    print(f"Report saved to {REPORT}")
 
-output_lines.append("\nAverage Speedups:\n")
-output_lines.append(f"Mandelbrot: {average_speedup[0]:.2f}\n")
-output_lines.append(f"Triple Mandelbrot: {average_speedup[1]:.2f}\n")
 
-output_lines.append("\nAverage Times (ms):\n")
-output_lines.append(f"CPU Mandelbrot: {average_cpu_times[0]:.2f}\n")
-output_lines.append(f"CPU Triple Mandelbrot: {average_cpu_times[1]:.2f}\n")
-output_lines.append(f"GPU Mandelbrot: {average_gpu_times[0]:.2f}\n")
-output_lines.append(f"GPU Triple Mandelbrot: {average_gpu_times[1]:.2f}\n")
-
-# Print output to console
-print("".join(output_lines))
-
-# Write output to a text file
-output_file = "./reports/speedup_report.txt"
-with open(output_file, "w") as file:
-    file.writelines(output_lines)
-
-print(f"Speedup report saved to {output_file}")
+if __name__ == "__main__":
+    main()

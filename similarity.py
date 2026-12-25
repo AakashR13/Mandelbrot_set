@@ -1,102 +1,69 @@
-from PIL import Image, ImageChops
-import numpy as np
-import matplotlib.pyplot as plt
-from skimage.metrics import mean_squared_error
+"""Pixel-by-pixel comparison of every variant's image against the CPU reference.
+
+For each fractal, compares res/<fractal>_<variant>.png with
+res/<fractal>_cpu-1t.png and writes the results to reports/similarity.txt.
+"""
+import glob
 import os
+import sys
 
-mandelbrot_non = "./res/mandelbrot_nonaccel.png"
-mandelbrot_acc = "./res/mandelbrot_acc.png"
-mandelbrot_3_non =  "./res/triple_mandelbrot_nonaccel.png"
-mandelbrot_3_acc = "./res/triple_mandelbrot_acc.png"
-output = "./reports/"
-def img_compare(img1, img2, dst):
-    # Open images and convert to numpy arrays
-    im1 = Image.open(img1)
-    x = np.array(im1.histogram())
+import numpy as np
+from PIL import Image
 
-    im2 = Image.open(img2)
-    y = np.array(im2.histogram())
+RES_DIR = "./res"
+OUT_FILE = "./reports/similarity.txt"
+FRACTALS = ["mandelbrot", "triple_mandelbrot"]
+REFERENCE = "cpu-1t"
 
-    try:
-        if len(x) == len(y):
-            # Calculate error with more precision
-            error = np.sqrt(((x - y) ** 2).mean())
-            actual_error = 100 - error  # Keep full precision
-            mse_value = mean_squared_error(np.array(im1),np.array(im2));
-            # Extract directory and construct filename
-            base_name_img1 = os.path.splitext(os.path.basename(img1))[0]
-            base_name_img2 = os.path.splitext(os.path.basename(img2))[0]
-            file_name = f"{base_name_img1}_{base_name_img2}_comparison.png"
-            file_path = os.path.join(dst, file_name)
 
-            # Save results to a file
-            f = plt.figure()
-            text_label = f"Matching Images Percentage: {actual_error:.6f}%\nMSE: {mse_value:.6f}"
-            plt.suptitle(text_label)
-            f.add_subplot(1, 2, 1)
-            plt.imshow(im1)
-            f.add_subplot(1, 2, 2)
-            plt.imshow(im2)
-            # print(plt.style.available)
+def load(path):
+    return np.asarray(Image.open(path).convert("RGB"), dtype=np.uint8)
 
-            # plt.style.use('grayscale')
-            plt.savefig(file_path)  # Save to a file
-            plt.close(f)  # Close the figure to free memory
-            print(f"Img1: {img1}")
-            print(f"Img2: {img2}")
-            print(f"Matching Images In percentage: {actual_error:.6f}%")
-            print(f"Mean Squared Error: {mse_value:.6f}")
-            print(f"Comparison saved to '{file_path}'")
 
-    except ValueError as identifier:
-        dir_name = os.path.dirname(img1)
-        base_name_img1 = os.path.splitext(os.path.basename(img1))[0]
-        base_name_img2 = os.path.splitext(os.path.basename(img2))[0]
-        file_name = f"{base_name_img1}_{base_name_img2}_comparison_error.png"
-        file_path = os.path.join(dir_name, file_name)
+def compare(ref, img):
+    """Return (% of pixels that differ, mean abs channel diff, max abs channel diff)."""
+    if ref.shape != img.shape:
+        raise ValueError(f"size mismatch: {ref.shape} vs {img.shape}")
+    diff = np.abs(ref.astype(np.int16) - img.astype(np.int16)).astype(np.uint8)
+    differing = diff.any(axis=2)
+    return 100.0 * differing.mean(), float(diff.mean()), int(diff.max())
 
-        f = plt.figure()
-        text_label = f"Matching Images Percentage: {actual_error:.6f}%"
-        plt.suptitle(text_label)
-        f.add_subplot(1, 2, 1)
-        plt.imshow(im1)
-        f.add_subplot(1, 2, 2)
-        plt.imshow(im2)
-        plt.savefig(file_path)  # Save to a file
-        plt.close(f)  # Close the figure to free memory
-        
-        print(f"Comparison with error saved to '{file_path}'")
-        print('identifier: ', identifier)
 
-# def img_compare(img1, img2):
-#     im1 = Image.open(img1).convert('RGB')
-#     im2 = Image.open(img2).convert('RGB')
+def variants_for(fractal):
+    prefix = os.path.join(RES_DIR, fractal + "_")
+    paths = sorted(glob.glob(prefix + "*.png"))
+    return {p[len(prefix):-4]: p for p in paths if "_comparison" not in p}
 
-#     # Convert images to numpy arrays
-#     im1_np = np.array(im1)
-#     im2_np = np.array(im2)
 
-#     # Compute MSE
-#     mse_value = mse(im1_np, im2_np)
-    
-#     # Convert MSE to percentage similarity
-#     max_pixel_value = 255  # Assuming 8-bit images
-#     similarity_percentage = 100 - (mse_value / (max_pixel_value**2) * 100)
+def main():
+    results = {}
+    lines = [f"Pixel comparison against {REFERENCE}", ""]
+    for fractal in FRACTALS:
+        paths = variants_for(fractal)
+        # Only consider variants whose name has no further underscore part
+        # (so "mandelbrot_*" doesn't pick up "mandelbrot_triple..." files).
+        paths = {v: p for v, p in paths.items() if "_" not in v}
+        if REFERENCE not in paths:
+            print(f"No reference image for {fractal} ({REFERENCE}); skipping.", file=sys.stderr)
+            continue
+        ref = load(paths[REFERENCE])
+        lines.append(f"{fractal} ({ref.shape[1]}x{ref.shape[0]})")
+        lines.append(f"  {'variant':<14}{'% pixels differ':>17}{'mean abs diff':>15}{'max diff':>10}")
+        for variant, path in paths.items():
+            if variant == REFERENCE:
+                continue
+            pct, mean, mx = compare(ref, load(path))
+            results[(fractal, variant)] = pct
+            lines.append(f"  {variant:<14}{pct:>16.4f}%{mean:>15.4f}{mx:>10d}")
+        lines.append("")
 
-#     # Display results
-#     print(f"Img1: {img1}")
-#     print(f"Img2: {img2}")
-#     print('Matching Images In percentage: {:.2f}%'.format(similarity_percentage))
-    
-#     f = plt.figure()
-#     text_label = f"Matching Images Percentage: {similarity_percentage:.2f}%"
-#     plt.suptitle(text_label)
-#     f.add_subplot(1, 2, 1)
-#     plt.imshow(im1)
-#     f.add_subplot(1, 2, 2)
-#     plt.imshow(im2)
-#     plt.show(block=True)
+    text = "\n".join(lines)
+    print(text)
+    os.makedirs(os.path.dirname(OUT_FILE), exist_ok=True)
+    with open(OUT_FILE, "w") as f:
+        f.write(text + "\n")
+    return results
 
-img_compare(mandelbrot_non,mandelbrot_acc,output)
 
-img_compare(mandelbrot_3_non,mandelbrot_3_acc,output)
+if __name__ == "__main__":
+    main()
