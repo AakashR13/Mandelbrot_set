@@ -1,7 +1,9 @@
 #include <tuple>
 #include <iostream>
 
-#include <FreeImage.h>
+#include <cstdio>
+#include <vector>
+#include <png.h>
 #include "window.h"
 #include "save_image.h"
 
@@ -33,59 +35,44 @@ std::tuple<int, int, int> get_rgb_smooth(int n, int iter_max) {
 
 
 void plot(window<int> &scr, std::vector<int> &colors, int iter_max, const char *fname, bool smooth_color) {
-    // active only for static linking
-    #ifdef FREEIMAGE_LIB
-        FreeImage_Initialise();
-    #endif
+    const int width = scr.width(), height = scr.height();
 
-    unsigned int width = scr.width(), height = scr.height();
-    FIBITMAP *bitmap = FreeImage_Allocate(width, height, 32); // RGBA
-
-    // Check if bitmap was successfully allocated
-    if (!bitmap) {
-        std::cerr << "Failed to allocate memory for the bitmap." << std::endl;
-        #ifdef FREEIMAGE_LIB
-            FreeImage_DeInitialise();
-        #endif
+    FILE *fp = std::fopen(fname, "wb");
+    if (!fp) {
+        std::cerr << "Failed to open " << fname << " for writing." << std::endl;
+        return;
+    }
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    png_infop info = png ? png_create_info_struct(png) : nullptr;
+    if (!png || !info || setjmp(png_jmpbuf(png))) {
+        std::cerr << "Failed to save image to " << fname << "." << std::endl;
+        png_destroy_write_struct(&png, &info);
+        std::fclose(fp);
         return;
     }
 
-    int k = 0;
-    std::tuple<int, int, int> rgb;
-    for (int i = scr.y_min(); i < scr.y_max(); ++i) {
-        for (int j = scr.x_min(); j < scr.x_max(); ++j) {
-            int n = colors[k];
+    png_init_io(png, fp);
+    png_set_compression_level(png, 1);   // fast: images are large and not timed
+    png_set_IHDR(png, info, width, height, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
+                 PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_write_info(png, info);
 
-            if (!smooth_color) {
-                rgb = get_rgb_piecewise_linear(n, iter_max);
-            } else {
-                rgb = get_rgb_smooth(n, iter_max);
-            }
-
-            RGBQUAD col;
-            col.rgbRed = std::get<0>(rgb);
-            col.rgbGreen = std::get<1>(rgb);
-            col.rgbBlue = std::get<2>(rgb);
-            col.rgbReserved = 255;
-
-            if (!FreeImage_SetPixelColor(bitmap, j, i, &col)) {
-                std::cerr << "Failed to set pixel color at (" << j << ", " << i << ")." << std::endl;
-            }
-
-            k++;
+    // Row 0 of `colors` is the bottom of the image (imaginary axis points up),
+    // so write rows from last to first.
+    std::vector<png_byte> row(3 * width);
+    for (int i = height - 1; i >= 0; --i) {
+        for (int j = 0; j < width; ++j) {
+            const int n = colors[(size_t)i * width + j];
+            const std::tuple<int, int, int> rgb = smooth_color ? get_rgb_smooth(n, iter_max)
+                                                               : get_rgb_piecewise_linear(n, iter_max);
+            row[3 * j]     = (png_byte)std::get<0>(rgb);
+            row[3 * j + 1] = (png_byte)std::get<1>(rgb);
+            row[3 * j + 2] = (png_byte)std::get<2>(rgb);
         }
+        png_write_row(png, row.data());
     }
 
-    // Save the image in a PNG file
-    if (!FreeImage_Save(FIF_PNG, bitmap, fname, PNG_DEFAULT)) {
-        std::cerr << "Failed to save image to " << fname << "." << std::endl;
-    }
-
-    // Clean bitmap;
-    FreeImage_Unload(bitmap);
-
-    // active only for static linking
-    #ifdef FREEIMAGE_LIB
-        FreeImage_DeInitialise();
-    #endif
+    png_write_end(png, nullptr);
+    png_destroy_write_struct(&png, &info);
+    std::fclose(fp);
 }

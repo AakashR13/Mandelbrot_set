@@ -1,10 +1,13 @@
 #ifndef PARAMS_H
 #define PARAMS_H
 
-constexpr int win_width = 1024*8/1;
-constexpr int win_height = 1024*8/1;
+// Image size; override at compile time with -DWIN_SIZE=<n> (make SIZE=<n>)
+#ifndef WIN_SIZE
+#define WIN_SIZE 8192
+#endif
+
+constexpr int win_width = WIN_SIZE;
+constexpr int win_height = WIN_SIZE;
 constexpr int iter_max = 500;
-
-
 
 #endif
