@@ -23,7 +23,7 @@ prepare:
 
 venv:
 	python3 -m venv $(VENV)
-	$(VENV)/bin/pip install --quiet numpy pillow
+	$(VENV)/bin/pip install --quiet numpy pillow matplotlib
 
 build: prepare
 	@echo "Building CPU version..."
@@ -32,6 +32,25 @@ build: prepare
 build-gpu: prepare
 	@echo "Building GPU version..."
 	$(NVCC) $(NVCCFLAGS) $(GPU_SRC) $(LDFLAGS) -o $(OUTPUT_DIR)/mandelbrot_acc
+
+build-zoom: prepare
+	$(NVCC) $(NVCCFLAGS) $(SRC_DIR)/zoom.cu $(SRC_DIR)/save_image.cpp $(LDFLAGS) -o $(OUTPUT_DIR)/mandelbrot_zoom
+
+build-explorer: prepare
+	$(NVCC) $(NVCCFLAGS) $(SRC_DIR)/explorer.cu $(SRC_DIR)/save_image.cpp $(LDFLAGS) -lglut -lGLEW -lGL -o $(OUTPUT_DIR)/mandelbrot_explorer
+
+# Smooth-coloured full images (res/*_smooth.png)
+render: build-gpu
+	$(OUTPUT_DIR)/mandelbrot_acc render --size 2048
+
+# Deep-zoom animation: frames in build/zoom, animation in docs/zoom.webp
+zoom: build-zoom
+	$(OUTPUT_DIR)/mandelbrot_zoom --out build/zoom
+	$(PY) tools/make_gif.py --frames build/zoom --out docs/zoom.webp
+
+# Real-time explorer; PRIME offload puts OpenGL on the NVIDIA GPU so CUDA can draw into it directly
+explore: build-explorer
+	__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia $(OUTPUT_DIR)/mandelbrot_explorer
 
 run: run-cpu run-gpu
 
@@ -71,4 +90,4 @@ clean:
 clean-reports:
 	rm -rf $(REP_DIR)
 
-.PHONY: all prepare venv build build-gpu run run-cpu run-gpu test test-cpu check bench-quick bench profiler clean clean-reports
+.PHONY: all prepare venv build build-gpu build-zoom build-explorer render zoom explore run run-cpu run-gpu test test-cpu check bench-quick bench profiler clean clean-reports
