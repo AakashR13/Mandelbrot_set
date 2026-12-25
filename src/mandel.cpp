@@ -2,122 +2,82 @@
 #include <complex>
 #include <vector>
 #include <chrono>
-#include <functional>
 #include <fstream>
-#include <iostream>
+#include <string>
+#include <omp.h>
 
 #include "window.h"
 #include "save_image.h"
 #include "utils.h"
 #include "params.h"
 
-// clang++ -std=c++11 -stdlib=libc++ -O3 save_image.cpp utils.cpp mandel.cpp -lfreeimage
+// CPU reference implementation. Thread count comes from OMP_NUM_THREADS;
+// the run is labelled cpu-<threads>t in reports/timings.csv.
 
-// Use an alias to simplify the use of complex type
 using Complex = std::complex<double>;
 
 // Convert a pixel coordinate to the complex domain
-Complex scale(window<int> &scr, window<double> &fr, Complex c) {
-	Complex aux(c.real() / (double)scr.width() * fr.width() + fr.x_min(),
-		c.imag() / (double)scr.height() * fr.height() + fr.y_min());
-	return aux;
+static Complex scale(const window<int> &scr, const window<double> &fr, double x, double y) {
+	return Complex(x / (double)scr.width() * fr.width() + fr.x_min(),
+	               y / (double)scr.height() * fr.height() + fr.y_min());
 }
 
-// Check if a point is in the set or escapes to infinity, return the number if iterations
-int escape(Complex c, const std::function<Complex( Complex, Complex)> &func) {
+// Number of iterations before the point escapes (|z| >= 2), capped at iter_max
+template <class F>
+static int escape(Complex c, F func) {
 	Complex z(0);
 	int iter = 0;
-
-	while (abs(z) < 2.0 && iter < iter_max) {
+	while (std::norm(z) < 4.0 && iter < iter_max) {
 		z = func(z, c);
 		iter++;
 	}
-
 	return iter;
 }
 
-// Loop over each pixel from our image and check if the points associated with this pixel escape to infinity
-void get_number_iterations(window<int> &scr, window<double> &fract, std::vector<int> &colors,
-	const std::function<Complex( Complex, Complex)> &func) {
-	int k = 0, progress = -1;
-	for(int i = scr.y_min(); i < scr.y_max(); ++i) {
-		for(int j = scr.x_min(); j < scr.x_max(); ++j) {
-			Complex c((double)j, (double)i);
-			c = scale(scr, fract, c);
-			colors[k] = escape(c, func);
-			k++;
+template <class F>
+static void get_number_iterations(const window<int> &scr, const window<double> &fract,
+                                  std::vector<int> &colors, F func) {
+	const int width = scr.width();
+	#pragma omp parallel for schedule(dynamic)
+	for (int i = scr.y_min(); i < scr.y_max(); ++i) {
+		for (int j = scr.x_min(); j < scr.x_max(); ++j) {
+			Complex c = scale(scr, fract, j, i);
+			colors[(size_t)(i - scr.y_min()) * width + (j - scr.x_min())] = escape(c, func);
 		}
-		// if(progress < (int)(i*100.0/scr.y_max())){
-		// 	progress = (int)(i*100.0/scr.y_max());
-		// 	std::cout << progress << "%\n";
-		// }
 	}
 }
 
-void fractal(window<int> &scr, window<double> &fract, std::vector<int> &colors,
-	const std::function<Complex( Complex, Complex)> &func, const char *fname, bool smooth_color) {
+template <class F>
+static void fractal(window<int> &scr, window<double> &fract, F func, const std::string &name) {
+	const std::string variant = "cpu-" + std::to_string(omp_get_max_threads()) + "t";
+	std::vector<int> colors(scr.size());
+
 	auto start = std::chrono::steady_clock::now();
 	get_number_iterations(scr, fract, colors, func);
 	auto end = std::chrono::steady_clock::now();
-	std::cout << "Time to generate " << fname << " = " << std::chrono::duration <double, std::milli> (end - start).count() << " [ms]" << std::endl;
-	
-	// Save (show) the result as an image
-	plot(scr, colors, iter_max, fname, smooth_color);
+	double ms = std::chrono::duration<double, std::milli>(end - start).count();
 
-	// Output details to a text file
-	std::ofstream out("./reports/fractal_details_CPU.txt", std::ios::app);
-	if (out.is_open()) {
-		out << "File name: " << fname << "\n";
-		out << "GPU Accelerated: false" << "\n";
-		out << "Time to generate: " << std::chrono::duration <double, std::milli> (end - start).count() << " ms\n";
-		out << "Iterations: " << iter_max << "\n";
-		out << "Smooth color: " << (smooth_color ? "true" : "false") << "\n";
-		out << "----------------------------------------\n";
-		out.close();
-	} else {
-		std::cerr << "Unable to open file for writing" << std::endl;
+	std::cout << variant << " " << name << ": " << ms << " ms" << std::endl;
+
+	const std::string fname = "./res/" + name + "_" + variant + ".png";
+	plot(scr, colors, iter_max, fname.c_str(), true);
+
+	std::ofstream out("./reports/timings.csv", std::ios::app);
+	if (!out) {
+		std::cerr << "Unable to open reports/timings.csv" << std::endl;
+		return;
 	}
-}
-
-void mandelbrot() {
-	// Define the size of the image
-	window<int> scr(0, win_width, 0, win_height);
-	// The domain in which we test for points
-	window<double> fract(-2.2, 1.2, -1.7, 1.7);
-
-	// The function used to calculate the fractal
-	auto func = [] (Complex z, Complex c) -> Complex {return z * z + c; };
-
-	const char *fname = "./res/mandelbrot_nonaccel.png";
-	bool smooth_color = true;
-	std::vector<int> colors(scr.size());
-
-	// Experimental zoom (bugs ?). This will modify the fract window (the domain in which we calculate the fractal function) 
-	//zoom(1.0, -1.225, -1.22, 0.15, 0.16, fract); //Z2
-	
-	fractal(scr, fract, colors, func, fname, smooth_color);
-}
-
-void triple_mandelbrot() {
-	// Define the size of the image
-	window<int> scr(0, win_width, 0, win_height);
-	// The domain in which we test for points
-	window<double> fract(-1.5, 1.5, -1.5, 1.5);
-
-	// The function used to calculate the fractal
-	auto func = [] (Complex z, Complex c) -> Complex {return z * z * z + c; };
-
-	const char *fname = "./res/triple_mandelbrot_nonaccel.png";
-	bool smooth_color = true;
-	std::vector<int> colors(scr.size());
-
-	fractal(scr, fract, colors, func, fname, smooth_color);
+	out << variant << "," << name << "," << win_width << "," << ms << "\n";
 }
 
 int main() {
+	window<int> scr(0, win_width, 0, win_height);
 
-	mandelbrot();
-	triple_mandelbrot();
+	window<double> fract(-2.2, 1.2, -1.7, 1.7);
+	fractal(scr, fract, [](Complex z, Complex c) { return z * z + c; }, "mandelbrot");
+
+	window<double> fract3(-1.5, 1.5, -1.5, 1.5);
+	fractal(scr, fract3, [](Complex z, Complex c) { return z * z * z + c; }, "triple_mandelbrot");
 
 	return 0;
 }
