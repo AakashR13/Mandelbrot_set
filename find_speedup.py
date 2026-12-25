@@ -20,9 +20,8 @@ FRACTALS = ["mandelbrot", "triple_mandelbrot"]
 # (variant label, command, extra environment)
 VARIANTS = [
     ("cpu-1t", ["./bin/mandelbrot_nonacc"], {"OMP_NUM_THREADS": "1"}),
-    ("cpu-{n}t", ["./bin/mandelbrot_nonacc"], {}),
+    ("cpu-{n}t", ["./bin/mandelbrot_nonacc"], {"OMP_NUM_THREADS": str(os.cpu_count())}),
     ("gpu-basic", ["./bin/mandelbrot_acc", "basic"], {}),
-    ("gpu-streams", ["./bin/mandelbrot_acc", "streams"], {}),
     ("gpu-silver", ["./bin/mandelbrot_acc", "silver"], {}),
     ("gpu-float", ["./bin/mandelbrot_acc", "float"], {}),
     ("gpu-silver-float", ["./bin/mandelbrot_acc", "silver-float"], {}),
@@ -32,7 +31,6 @@ DESCRIPTIONS = {
     "cpu-1t": "CPU, 1 thread",
     "cpu-{n}t": "CPU, OpenMP, all threads",
     "gpu-basic": "GPU, one thread per pixel (double)",
-    "gpu-streams": "GPU, basic kernel over 8 streams, copies overlapped",
     "gpu-silver": "GPU, Mariani-Silver subdivision (double)",
     "gpu-float": "GPU, basic kernel in single precision",
     "gpu-silver-float": "GPU, Mariani-Silver in single precision",

@@ -226,3 +226,4 @@ bin/
 res/*_comparison*
 res/
 reports/timings.csv
+.vscode/

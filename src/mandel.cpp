@@ -8,7 +8,6 @@
 
 #include "window.h"
 #include "save_image.h"
-#include "utils.h"
 #include "params.h"
 
 // CPU reference implementation. Thread count comes from OMP_NUM_THREADS;

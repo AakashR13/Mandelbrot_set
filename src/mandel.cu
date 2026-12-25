@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstring>
 #include <string>
+#include <algorithm>
 #include <utility>
 
 #include "gpu_utils.cuh"
@@ -10,20 +11,15 @@
 #include "save_image.h"
 #include "params.h"
 
-// GPU implementation. Usage: mandelbrot_acc <basic|streams|silver|float|silver-float>
+// GPU implementation. Usage: mandelbrot_acc <basic|silver|float|silver-float>
 //   basic   - one thread per pixel, double precision
-//   streams - basic kernel split across N_STREAMS streams, overlapping copies with compute
 //   silver  - Mariani-Silver border-tracing subdivision, double precision
 //   float   - basic kernel in single precision
 //   silver-float - Mariani-Silver in single precision
 
-#ifndef N_STREAMS
-#define N_STREAMS 8
-#endif
-
 constexpr int THREADS = 256;
 
-enum class Mode { Basic, Streams, Silver, Float, SilverFloat };
+enum class Mode { Basic, Silver, Float, SilverFloat };
 
 static size_t blocks_for(size_t n) { return (n + THREADS - 1) / THREADS; }
 
@@ -35,31 +31,6 @@ static void run_basic(dwell_t* d_colors, dwell_t* h_colors, size_t n, bool use_f
         basic_kernel<P, double><<<blocks_for(n), THREADS>>>(d_colors, 0, n);
     CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaMemcpy(h_colors, d_colors, n * sizeof(dwell_t), cudaMemcpyDeviceToHost));
-}
-
-template <int P>
-static void run_streams(dwell_t* d_colors, dwell_t* h_colors, size_t n) {
-    // h_colors is pinned, so the async copies can overlap with kernels in other streams.
-
-    cudaStream_t streams[N_STREAMS];
-    for (int i = 0; i < N_STREAMS; i++)
-        CUDA_CHECK(cudaStreamCreate(&streams[i]));
-
-    const size_t step = (n + N_STREAMS - 1) / N_STREAMS;
-    for (int i = 0; i < N_STREAMS; i++) {
-        const size_t offx = step * i;
-        if (offx >= n) break;
-        const size_t count = std::min(step, n - offx);
-        basic_kernel<P, double><<<blocks_for(count), THREADS, 0, streams[i]>>>(d_colors + offx, offx, count);
-        CUDA_CHECK(cudaGetLastError());
-        CUDA_CHECK(cudaMemcpyAsync(h_colors + offx, d_colors + offx, count * sizeof(dwell_t),
-                                   cudaMemcpyDeviceToHost, streams[i]));
-    }
-
-    for (int i = 0; i < N_STREAMS; i++) {
-        CUDA_CHECK(cudaStreamSynchronize(streams[i]));
-        CUDA_CHECK(cudaStreamDestroy(streams[i]));
-    }
 }
 
 template <int P>
@@ -126,7 +97,6 @@ static void fractal(window<int>& scr, window<double>& fract, Mode mode,
     switch (mode) {
         case Mode::Basic:   run_basic<P>(d_colors, h_colors, n, false); break;
         case Mode::Float:   run_basic<P>(d_colors, h_colors, n, true);  break;
-        case Mode::Streams: run_streams<P>(d_colors, h_colors, n);      break;
         case Mode::Silver:  run_silver<P>(d_colors, h_colors, n, false); break;
         case Mode::SilverFloat: run_silver<P>(d_colors, h_colors, n, true); break;
     }
@@ -152,12 +122,11 @@ int main(int argc, char** argv) {
     const char* arg = argc > 1 ? argv[1] : "basic";
     Mode mode;
     if      (!std::strcmp(arg, "basic"))   mode = Mode::Basic;
-    else if (!std::strcmp(arg, "streams")) mode = Mode::Streams;
     else if (!std::strcmp(arg, "silver"))  mode = Mode::Silver;
     else if (!std::strcmp(arg, "float"))   mode = Mode::Float;
     else if (!std::strcmp(arg, "silver-float")) mode = Mode::SilverFloat;
     else {
-        std::cerr << "Usage: " << argv[0] << " <basic|streams|silver|float|silver-float>" << std::endl;
+        std::cerr << "Usage: " << argv[0] << " <basic|silver|float|silver-float>" << std::endl;
         return 1;
     }
     const std::string variant = std::string("gpu-") + arg;
