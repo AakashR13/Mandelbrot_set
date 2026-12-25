@@ -224,3 +224,5 @@ bin/
 .DS_Store
 .venv/
 res/*_comparison*
+res/
+reports/timings.csv

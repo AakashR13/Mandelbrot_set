@@ -1,6 +1,6 @@
 Found 1 CUDA-capable device(s)
 Device 0: NVIDIA GeForce GTX 1660 Ti
-  Total amount of global memory: 6032850944 bytes
+  Total amount of global memory: 6026559488 bytes
   Multiprocessors: 24
   CUDA Cores/MP: 64
   Total CUDA Cores: 1536
@@ -18,7 +18,6 @@ Device 0: NVIDIA GeForce GTX 1660 Ti
   Maximum number of threads per block: 1024
   Max dimension size of a thread block (x,y,z): (1024,1024,64)
   Max dimension size of a grid size (x,y,z): (2147483647,65535,65535)
-  Concurrent copy and kernel execution: Yes
   Number of asynchronous engines: 3
   Unified addressing: Yes
   Memory pitch: 2147483647

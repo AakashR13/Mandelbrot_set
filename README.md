@@ -1,132 +1,93 @@
-# Mandelbrot Set
+# Mandelbrot Set: CPU vs GPU
 
-GPU-accelerated Mandelbrot set fractal visualization in C++11 with CUDA.
+Renders the Mandelbrot set (z² + c) and the "triple" Mandelbrot set (z³ + c) at 8192 × 8192 with up to 500 iterations per pixel. Each image is rendered by six paths, from a single CPU thread to Mariani-Silver on the GPU, and the paths are compared for speed and pixel-level correctness.
 
-![Language Distribution](https://img.shields.io/badge/CUDA-49.6%25-blue) ![C++](https://img.shields.io/badge/C%2B%2B-24.0%25-orange) ![Python](https://img.shields.io/badge/Python-19.9%25-yellow)
+![Mandelbrot and triple Mandelbrot](docs/preview.png)
 
-## Overview
+## Paths
 
-This project implements the Mandelbrot set fractal visualization with CUDA acceleration for high-performance rendering. The Mandelbrot set is a famous fractal defined by the complex function:
+| Variant | What it does |
+|---|---|
+| `cpu-1t` | Reference CPU version, one thread (`src/mandel.cpp`) |
+| `cpu-12t` | Same code, rows split across all cores with OpenMP |
+| `gpu-basic` | One CUDA thread per pixel, double precision |
+| `gpu-streams` | Basic kernel split over 8 streams, with the copies back to the host overlapped with compute |
+| `gpu-silver` | Mariani-Silver: if a rectangle's border pixels all have the same iteration count, fill it without computing the inside; otherwise split it into 4 × 4 and repeat |
+| `gpu-float` | Basic kernel in single precision |
 
-\[ z_{n+1} = z_n^2 + c \]
+All GPU paths share one iteration function (`src/fractal_kernels.cuh`). `src/mandel.cu` selects the path with a command-line argument: `bin/mandelbrot_acc <basic|streams|silver|float>`.
 
-where \( z \) and \( c \) are complex numbers. The set consists of all complex numbers \( c \) for which the sequence does not diverge.
+## Results
 
-## Features
+8192 × 8192, 500 iterations, mean of 10 trials. Hardware: GTX 1660 Ti and a 12-thread CPU ([full report](reports/speedup_report.md)).
 
-- 🚀 **CUDA Acceleration** - GPU-accelerated computation for fast rendering
-- 🎨 **High-Quality Output** - FreeImage integration for image export
-- 📊 **Performance Analysis** - Python scripts for speedup analysis
-- 🔧 **Cross-Platform** - Supports Linux and macOS
+| Variant | Mandelbrot (ms) | Speedup vs 1 thread | Speedup vs 12 threads | Triple (ms) | Speedup vs 1 thread | Speedup vs 12 threads |
+|---|---:|---:|---:|---:|---:|---:|
+| `cpu-1t` | 13,661 | 1.0× | – | 34,480 | 1.0× | – |
+| `cpu-12t` | 2,075 | 6.6× | 1.0× | 5,282 | 6.5× | 1.0× |
+| `gpu-basic` | 512 | 26.7× | 4.1× | 881 | 39.1× | 6.0× |
+| `gpu-streams` | 497 | 27.5× | 4.2× | 878 | 39.3× | 6.0× |
+| `gpu-silver` | 142 | 96.2× | 14.6× | 200 | 172.3× | 26.4× |
+| `gpu-float` | 63 | 216.1× | 32.8× | 74 | 468.8× | 71.8× |
+
+GPU times include allocating device memory and copying the result back to the host. CPU and GPU times exclude saving the image.
+
+**Correctness.** `make check` compares every image with the `cpu-1t` image, pixel by pixel.
+- `cpu-12t` is identical to `cpu-1t`.
+- The double-precision GPU paths differ in 0.0015% (Mandelbrot) and 0.0026% (triple) of pixels. These are points on the edge of the set, where the GPU's fused multiply-add rounds slightly differently and changes the iteration count.
+- `gpu-silver` matches `gpu-basic` exactly for the Mandelbrot. For the triple fractal, 9 of 67 million pixels differ: Mariani-Silver fills over a detail that sits inside a rectangle whose border pixels all share one value.
+- `gpu-float` differs in about 0.17% of pixels, since single precision loses accuracy near the edge of the set.
+
+**What the numbers show.**
+- The GTX 1660 Ti runs double precision at 1/32 of its single-precision rate, which is why `float` is 8–12× faster than `basic`.
+- Streams barely help: copying the result takes about 1.5 ms, against hundreds of milliseconds of compute. A profile confirms that the copies do overlap with the kernels.
+- Mariani-Silver avoids computing most of the image, including the expensive interior of the set, where every pixel runs all 500 iterations.
 
 ## Requirements
 
-- **CUDA Toolkit** (for GPU acceleration)
-- **FreeImage** library
-  - Ubuntu/Debian: `sudo apt-get install libfreeimage-dev`
-  - macOS: `brew install freeimage`
-- **C++11 Compatible Compiler**
-  - GCC 4.7.2+ (Linux)
-  - Clang with Xcode 4.6+ (macOS)
+- CUDA Toolkit (tested with 13.1) and an NVIDIA GPU
+- g++ with OpenMP (tested with 13.3)
+- libpng (`sudo apt install libpng-dev`)
+- Python 3 with `venv`, for the benchmark and image check
 
-## Building
-
-### Clone the Repository
+## Building and running
 
 ```bash
 git clone https://github.com/AakashR13/Mandelbrot_set.git
 cd Mandelbrot_set
+make venv          # once: Python environment for the scripts
+make               # build both versions, run every path, check the images
 ```
 
-### Using Makefile (Recommended)
+| Command | What it does |
+|---|---|
+| `make SIZE=2048 build build-gpu` | Build at another image size (default 8192) |
+| `make run` | Run every path; images go to `res/`, timings to `reports/timings.csv` |
+| `make check` | Compare every image with the `cpu-1t` image, pixel by pixel (`reports/similarity.txt`) |
+| `make bench-quick` | 2048², 3 trials: a quick check after a change |
+| `make bench` | 8192², 10 trials: writes `reports/speedup_report.md` |
+| `make profiler` | Nsight Systems and Nsight Compute profiles |
+| `make clean` | Remove `bin/` and `res/` (`make clean-reports` removes `reports/`) |
 
-Simply run:
-
-```bash
-make
-```
-
-The Makefile handles all compilation flags and dependencies automatically.
-
-### Manual Compilation
-
-If you prefer to compile manually:
-
-**Ubuntu (GCC 4.7.2+):**
-```bash
-g++ -std=c++11 -O3 save_image.cpp utils.cpp mandel.cpp -lfreeimage
-```
-
-**Ubuntu 12.04 (GCC 4.6.x):**
-Comment any `<chrono>` header usage in `mandel.cpp`, then:
-```bash
-g++ -std=c++0x save_image.cpp utils.cpp mandel.cpp -lfreeimage
-```
-
-**macOS (Xcode 4.6+):**
-```bash
-clang++ -std=c++11 -stdlib=libc++ save_image.cpp utils.cpp mandel.cpp -lfreeimage
-```
-
-## Usage
-
-After compilation, run the executable to generate Mandelbrot set images:
-
-```bash
-./a.out
-```
-
-The program will generate fractal images using the configured parameters.
-
-### Performance Analysis
-
-Use the included Python script to analyze CUDA speedup:
-
-```bash
-python find_speedup.py
-```
-
-## Project Structure
+## Project structure
 
 ```
-Mandelbrot_set/
-├── src/              # Source files
-│   ├── mandel.cpp   # Main Mandelbrot calculation
-│   ├── save_image.cpp
-│   └── utils.cpp
-├── bin/              # Compiled binaries
-├── res/              # Resources
-├── reports/          # Performance reports
-└── find_speedup.py   # Performance analysis script
+src/
+  mandel.cpp            CPU version (OpenMP)
+  mandel.cu             GPU host code: modes, timing, output
+  fractal_kernels.cuh   GPU kernels: iteration, basic, Mariani-Silver
+  gpu_utils.cuh         CUDA error checking and device info
+  save_image.cpp        Colouring and PNG output (libpng)
+  params.h              Image size and iteration limit
+find_speedup.py         Benchmark driver
+similarity.py           Pixel-by-pixel image check
+reports/                Benchmark results
 ```
-
-## Language Distribution
-
-- **CUDA**: 49.6% - GPU kernels for acceleration
-- **C++**: 24.0% - Core computation logic
-- **Python**: 19.9% - Analysis and utility scripts
-- **Makefile**: 5.7% - Build configuration
-- **C**: 0.8% - Low-level utilities
-
-## References
-
-- [Original Implementation](https://github.com/sol-prog/Mandelbrot_set) by sol-prog
-- [Project Article](http://solarianprogrammer.com/2013/02/28/mandelbroot-set-cpp-11/)
-- [Mandelbrot Set - Wikipedia](https://en.wikipedia.org/wiki/Mandelbrot_set)
 
 ## License
 
-This project is based on [sol-prog/Mandelbrot_set](https://github.com/sol-prog/Mandelbrot_set), licensed under **GPL v3**.
+This project is based on [sol-prog/Mandelbrot_set](https://github.com/sol-prog/Mandelbrot_set) ([article](http://solarianprogrammer.com/2013/02/28/mandelbroot-set-cpp-11/)) and is licensed under **GPL v3**; see [LICENSE](LICENSE).
 
 CUDA extensions and benchmarking were added by **Aakash Gorla**.
 
----
-
-**Original Copyright:** 2013 Sol from www.solarianprogrammer.com
-
-See the [LICENSE](http://www.gnu.org/copyleft/gpl.html) file for details.
-
-## Acknowledgments
-
-- Original implementation by [sol-prog](https://github.com/sol-prog)
-- [FreeImage](http://freeimage.sourceforge.net/) for image I/O
+Original copyright: 2013 Sol from www.solarianprogrammer.com

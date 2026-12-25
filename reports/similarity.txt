@@ -1,0 +1,18 @@
+Pixel comparison against cpu-1t
+
+mandelbrot (8192x8192)
+  variant         % pixels differ  mean abs diff  max diff
+  cpu-12t                 0.0000%         0.0000         0
+  gpu-basic               0.0015%         0.0004       242
+  gpu-float               0.1649%         0.0538       242
+  gpu-silver              0.0015%         0.0004       242
+  gpu-streams             0.0015%         0.0004       242
+
+triple_mandelbrot (8192x8192)
+  variant         % pixels differ  mean abs diff  max diff
+  cpu-12t                 0.0000%         0.0000         0
+  gpu-basic               0.0026%         0.0008       242
+  gpu-float               0.1847%         0.0633       242
+  gpu-silver              0.0027%         0.0008       242
+  gpu-streams             0.0026%         0.0008       242
+
