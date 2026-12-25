@@ -1,247 +1,170 @@
 #include <vector>
 #include <chrono>
+#include <cstring>
+#include <string>
+#include <utility>
 
 #include "gpu_utils.cuh"
+#include "fractal_kernels.cuh"
 #include "window.h"
 #include "save_image.h"
 #include "params.h"
 
-#define ENABLE_STREAMS 0
-#define N_STREAMS 3
+// GPU implementation. Usage: mandelbrot_acc <basic|streams|silver|float>
+//   basic   - one thread per pixel, double precision
+//   streams - basic kernel split across N_STREAMS streams, overlapping copies with compute
+//   silver  - Mariani-Silver border-tracing subdivision, double precision
+//   float   - basic kernel in single precision
 
-// Kernel Params
-struct FractalParams {
-    double scr_width;
-    double scr_height;
-    double fr_x_max;
-    double fr_x_min;
-    double fr_y_max;
-    double fr_y_min;
-    double fr_x_dif;
-    double fr_y_dif;
-    // double x_scale;
-    // double y_scale;
-    __host__ __device__ FractalParams() {}
+#ifndef N_STREAMS
+#define N_STREAMS 8
+#endif
 
-    FractalParams(const window<int>& scr, const window<double>& fract)
-    :   scr_width(static_cast<double>(scr.width())), scr_height(static_cast<double>(scr.height())),
-        fr_x_max(fract.x_max()), fr_x_min(fract.x_min()),
-        fr_y_max(fract.y_max()), fr_y_min(fract.y_min()),
-        fr_x_dif(fr_x_max - fr_x_min), fr_y_dif(fr_y_max - fr_y_min)
-        // x_scale(static_cast<double>(scr.width()) * (fract.x_max()-fract.x_min())),
-        // y_scale(static_cast<double>(scr.height()) * (fract.y_max()-fract.y_min())) 
-        {}
+constexpr int THREADS = 256;
 
-    // void print() const {
-    //     printf("scr_width: %d\n", scr_width);
-    //     printf("scr_height: %d\n", scr_height);
-    //     printf("fr_x_max: %.2f\n", fr_x_max);
-    //     printf("fr_x_min: %.2f\n", fr_x_min);
-    //     printf("fr_y_max: %.2f\n", fr_y_max);
-    //     printf("fr_y_min: %.2f\n", fr_y_min);
-    //     printf("x_scale: %.2f\n", x_scale);
-    //     printf("y_scale: %.2f\n", y_scale);
-    // }
-};
+enum class Mode { Basic, Streams, Silver, Float };
 
-    __constant__ FractalParams d_params;
+static size_t blocks_for(size_t n) { return (n + THREADS - 1) / THREADS; }
 
+template <int P>
+static void run_basic(int* d_colors, std::vector<int>& colors, bool use_float) {
+    const size_t n = colors.size();
+    if (use_float)
+        basic_kernel<P, float><<<blocks_for(n), THREADS>>>(d_colors, 0, n);
+    else
+        basic_kernel<P, double><<<blocks_for(n), THREADS>>>(d_colors, 0, n);
+    CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaMemcpy(colors.data(), d_colors, n * sizeof(int), cudaMemcpyDeviceToHost));
+}
 
-    __global__ void just_basic_mandelbrot(int* colors, int offset=0) {
-        int tix = blockDim.x * blockIdx.x + threadIdx.x + offset;
-        double x = tix % win_width;
-        double y = tix / win_width;
+template <int P>
+static void run_streams(int* d_colors, std::vector<int>& colors) {
+    const size_t n = colors.size();
+    // Pin the host buffer so async copies can overlap with kernels in other streams.
+    CUDA_CHECK(cudaHostRegister(colors.data(), n * sizeof(int), cudaHostRegisterDefault));
 
-        if(tix < d_params.scr_height * d_params.scr_width){
-            double c_real = (x) / (d_params.scr_width) * (d_params.fr_x_dif) + d_params.fr_x_min;
-            double c_imag = (y) / (d_params.scr_height) * (d_params.fr_y_dif) + d_params.fr_y_min;
+    cudaStream_t streams[N_STREAMS];
+    for (int i = 0; i < N_STREAMS; i++)
+        CUDA_CHECK(cudaStreamCreate(&streams[i]));
 
-            double z_real=0,z_imag=0;
-            // double z_real2=0,z_imag2=0;
-            double z_real_temp = 0, z_imag_temp = 0; 
-            int iter = 0;
-
-            while(iter < iter_max && z_imag*z_imag + z_real*z_real < 4){
-                // z_real2 = z_real*z_real;
-                // z_imag2 = z_imag*z_imag;
-                // z_imag = 2 * z_real * z_imag + c_imag;
-                // z_real = z_real2 - z_imag2 + c_real;
-                z_real_temp = fma(-z_imag, z_imag, c_real); // z_real part
-                z_real_temp = fma(z_real, z_real, z_real_temp);
-                z_imag_temp = fma(2 * z_real, z_imag, c_imag); // z_imag part
-                z_imag = z_imag_temp;
-                z_real = z_real_temp;
-                iter++;
-            }
-            colors[tix-offset] = iter;
-        }
-    }
-        
-
-        __global__ void just_triple_mandelbrot(int* colors, int offset=0) {
-        int tix = blockDim.x * blockIdx.x + threadIdx.x + offset;
-        double x = tix % win_width;
-        double y = tix / win_width;
-
-        if(tix < d_params.scr_height * d_params.scr_width){
-            double c_real = (x) / (d_params.scr_width) * (d_params.fr_x_max - d_params.fr_x_min) + d_params.fr_x_min;
-            double c_imag = (y) / (d_params.scr_height) * (d_params.fr_y_max - d_params.fr_y_min) + d_params.fr_y_min;
-
-            double z_real=0,z_imag=0;
-            double z_imag2=0;
-            double z_real_temp=0, z_imag_temp=0;
-            int iter = 0;
-
-            while(iter < iter_max && z_imag*z_imag + z_real*z_real < 4 ){
-                // z_real2 = z_real * z_real;
-                z_imag2 = z_imag * z_imag;
-                // z_real_temp = z_real * (z_real2 - 3 * z_imag2) + c_real;
-                // z_imag_temp = z_imag * (3 * z_real2 - z_imag2) + c_imag;
-                // z_real = z_real_temp;
-                // z_imag = z_imag_temp;
-                z_real_temp = fma(z_real,z_real,-3*z_imag2);
-                z_real_temp = fma(z_real,z_real_temp,c_real);
-                z_imag_temp = fma(3*z_real,z_real,-z_imag2);
-                z_imag_temp = fma(z_imag,z_imag_temp,c_imag);
-                z_real = z_real_temp;
-                z_imag = z_imag_temp;
-                iter++;
-            }
-            colors[tix-offset] = iter;
-        }
+    const size_t step = (n + N_STREAMS - 1) / N_STREAMS;
+    for (int i = 0; i < N_STREAMS; i++) {
+        const size_t offx = step * i;
+        if (offx >= n) break;
+        const size_t count = std::min(step, n - offx);
+        basic_kernel<P, double><<<blocks_for(count), THREADS, 0, streams[i]>>>(d_colors + offx, offx, count);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaMemcpyAsync(colors.data() + offx, d_colors + offx, count * sizeof(int),
+                                   cudaMemcpyDeviceToHost, streams[i]));
     }
 
-void fractal(window<int> &scr, window<double> &fract, std::vector<int> &colors,
-             int func_idx, const char *fname, bool smooth_color) {
-    
-    FractalParams h_params(scr,fract);
-    // h_params.print();
-    // printf("GPU x_scale: %.2f\n",static_cast<double>(h_params.scr_width) * (h_params.fr_x_max - h_params.fr_x_min) + h_params.fr_x_min);
-    // printf("GPU y_scale: %.2f\n",static_cast<double>(h_params.scr_height) * (h_params.fr_y_max - h_params.fr_y_min) + h_params.fr_y_min);
+    for (int i = 0; i < N_STREAMS; i++) {
+        CUDA_CHECK(cudaStreamSynchronize(streams[i]));
+        CUDA_CHECK(cudaStreamDestroy(streams[i]));
+    }
+    CUDA_CHECK(cudaHostUnregister(colors.data()));
+}
 
-    CUDA_CHECK(cudaMemcpyToSymbol(d_params,&h_params,sizeof(FractalParams)));
+template <int P>
+static void run_silver(int* d_colors, std::vector<int>& colors) {
+    // Children are only made from rectangles wider/taller than MS_MIN_SIZE, so
+    // every rectangle is at least MS_MIN_SIZE / MS_SUBDIV pixels per side.
+    const int min_side = MS_MIN_SIZE / MS_SUBDIV;
+    const size_t capacity = static_cast<size_t>(win_width / min_side + 1) * (win_height / min_side + 1)
+                          + MS_INIT_DIV * MS_INIT_DIV;
 
+    std::vector<Rect> init;
+    for (int j = 0; j < MS_INIT_DIV; j++)
+        for (int i = 0; i < MS_INIT_DIV; i++) {
+            const int x0 = i * win_width / MS_INIT_DIV,  x1 = (i + 1) * win_width / MS_INIT_DIV;
+            const int y0 = j * win_height / MS_INIT_DIV, y1 = (j + 1) * win_height / MS_INIT_DIV;
+            if (x1 > x0 && y1 > y0) init.push_back(Rect{x0, y0, x1 - x0, y1 - y0});
+        }
+
+    Rect *d_in, *d_out;
+    int* d_n_out;
+    CUDA_CHECK(cudaMalloc(&d_in, capacity * sizeof(Rect)));
+    CUDA_CHECK(cudaMalloc(&d_out, capacity * sizeof(Rect)));
+    CUDA_CHECK(cudaMalloc(&d_n_out, sizeof(int)));
+    CUDA_CHECK(cudaMemcpy(d_in, init.data(), init.size() * sizeof(Rect), cudaMemcpyHostToDevice));
+
+    int n = static_cast<int>(init.size());
+    for (int level = 0; n > 0; level++) {
+        CUDA_CHECK(cudaMemset(d_n_out, 0, sizeof(int)));
+        ms_level<P><<<n, MS_THREADS>>>(d_colors, d_in, d_out, d_n_out, level == MS_MAX_LEVEL - 1);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaMemcpy(&n, d_n_out, sizeof(int), cudaMemcpyDeviceToHost));
+        if (static_cast<size_t>(n) > capacity) {
+            std::cerr << "Mariani-Silver queue overflow (" << n << " > " << capacity << ")" << std::endl;
+            std::exit(EXIT_FAILURE);
+        }
+        std::swap(d_in, d_out);
+    }
+
+    CUDA_CHECK(cudaMemcpy(colors.data(), d_colors, colors.size() * sizeof(int), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaFree(d_in));
+    CUDA_CHECK(cudaFree(d_out));
+    CUDA_CHECK(cudaFree(d_n_out));
+}
+
+template <int P>
+static void fractal(window<int>& scr, window<double>& fract, Mode mode,
+                    const std::string& variant, const std::string& name) {
+    FractalParams h_params(scr, fract);
+    CUDA_CHECK(cudaMemcpyToSymbol(d_params, &h_params, sizeof(FractalParams)));
+    std::vector<int> colors(scr.size());
+
+    // Timed: device allocation, compute, and copy back to the host.
     auto start = std::chrono::steady_clock::now();
-    int *d_colors;
+    int* d_colors;
     CUDA_CHECK(cudaMalloc(&d_colors, colors.size() * sizeof(int)));
-
-    //
-    //
-    dim3 threadsPerBlock(256);
-    dim3 numBlocks((h_params.scr_width*h_params.scr_height+threadsPerBlock.x-1)/threadsPerBlock.x);
-    //
-    //
-
-        #if ENABLE_STREAMS
-            //TODO
-            int N = 3; //number of streams
-            cudaStream_t streams[N];
-            dim3 numBlocksPerStream((h_params.scr_width * h_params.scr_height + N - 1) / (N * threadsPerBlock.x));
-                    
-            for (int i = 0; i < N; i++)     
-                CUDA_CHECK(cudaStreamCreate(&streams[i]));
-
-            int step = (h_params.scr_width*h_params.scr_height+N-1)/N;
-
-            for(int i=0;i<N;i++){   
-                size_t offx = step * i;
-                printf("%d %d\n",i,offx);
-                if(func_idx == 0){
-                    printf("basic\n");
-                    just_basic_mandelbrot<<<numBlocksPerStream,threadsPerBlock,0,streams[i%N]>>>(d_colors,offx);
-                }
-                else if(func_idx == 1){
-                    printf("triple\n");
-                    just_triple_mandelbrot<<<numBlocksPerStream,threadsPerBlock,0,streams[i%N]>>>(d_colors,offx);
-                }
-
-                #if ENABLE_CUDA_CHECK   
-                    CUDA_CHECK(cudaGetLastError());         
-                #endif
-                if (i == N - 1) {
-                    step = (h_params.scr_width * h_params.scr_height) - offx;
-                }
-                CUDA_CHECK(cudaMemcpyAsync(colors.data()+offx,d_colors+offx, (step*sizeof(int)), cudaMemcpyDeviceToHost,streams[i%N]));
-            }
-
-            for (int i = 0; i < N; i++) {
-                CUDA_CHECK(cudaStreamSynchronize(streams[i]));
-                CUDA_CHECK(cudaStreamDestroy(streams[i]));
-            }
-        #else
-            if(func_idx == 0)
-                just_basic_mandelbrot<<<numBlocks,threadsPerBlock>>>(d_colors);
-            else if(func_idx == 1)
-                just_triple_mandelbrot<<<numBlocks,threadsPerBlock>>>(d_colors);
-            #if ENABLE_CUDA_CHECK   
-                CUDA_CHECK(cudaGetLastError());         
-            #else
-            #endif
-
-            CUDA_CHECK(cudaDeviceSynchronize());
-
-            CUDA_CHECK(cudaMemcpy(colors.data(), d_colors, colors.size() * sizeof(int), cudaMemcpyDeviceToHost));
-        #endif
-    auto end = std::chrono::steady_clock::now();
-
-    std::cout << "Time to generate " << fname << " = " << std::chrono::duration<double, std::milli>(end - start).count() << " [ms]" << std::endl;
-    
-    // Save (show) the result as an image
-    plot(scr, colors, iter_max, fname, smooth_color);
-
-    // Output details to a text file
-    std::ofstream out("./reports/fractal_details_GPU.txt", std::ios::app);
-    if (out.is_open()) {
-        out << "File name: " << fname << "\n";
-        out << "GPU Accelerated: true" << "\n";
-        out << "Streams: " << (ENABLE_STREAMS ? "enabled" : "disabled") << "\n";
-        out << "Debug Mode: " << (ENABLE_CUDA_CHECK ? "enabled" : "disabled") << "\n";
-        out << "Time to generate: " << std::chrono::duration<double, std::milli>(end - start).count() << " ms\n";
-        out << "Iterations: " << iter_max    << "\n";
-        out << "Smooth color: " << (smooth_color ? "true" : "false") << "\n";
-        out << "----------------------------------------\n";
-        out.close();
-    } else {
-        std::cerr << "Unable to open file for writing" << std::endl;
+    switch (mode) {
+        case Mode::Basic:   run_basic<P>(d_colors, colors, false); break;
+        case Mode::Float:   run_basic<P>(d_colors, colors, true);  break;
+        case Mode::Streams: run_streams<P>(d_colors, colors);      break;
+        case Mode::Silver:  run_silver<P>(d_colors, colors);       break;
     }
-
     CUDA_CHECK(cudaFree(d_colors));
+    auto end = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(end - start).count();
+
+    std::cout << variant << " " << name << ": " << ms << " ms" << std::endl;
+
+    const std::string fname = "./res/" + name + "_" + variant + ".png";
+    plot(scr, colors, iter_max, fname.c_str(), true);
+
+    std::ofstream out("./reports/timings.csv", std::ios::app);
+    if (!out) {
+        std::cerr << "Unable to open reports/timings.csv" << std::endl;
+        return;
+    }
+    out << variant << "," << name << "," << win_width << "," << ms << "\n";
 }
 
-void mandelbrot() {
-    // Define the size of the image
+int main(int argc, char** argv) {
+    const char* arg = argc > 1 ? argv[1] : "basic";
+    Mode mode;
+    if      (!std::strcmp(arg, "basic"))   mode = Mode::Basic;
+    else if (!std::strcmp(arg, "streams")) mode = Mode::Streams;
+    else if (!std::strcmp(arg, "silver"))  mode = Mode::Silver;
+    else if (!std::strcmp(arg, "float"))   mode = Mode::Float;
+    else {
+        std::cerr << "Usage: " << argv[0] << " <basic|streams|silver|float>" << std::endl;
+        return 1;
+    }
+    const std::string variant = std::string("gpu-") + arg;
+
+    if (getDeviceProps("./reports/device_properties.txt")) return 1;
+    // Warm up: create the CUDA context and touch the allocator before timing.
+    int* warm;
+    CUDA_CHECK(cudaMalloc(&warm, static_cast<size_t>(win_width) * win_height * sizeof(int)));
+    CUDA_CHECK(cudaFree(warm));
+
     window<int> scr(0, win_width, 0, win_height);
-    // The domain in which we test for points
-	window<double> fract(-2.2, 1.2, -1.7, 1.7);
+    window<double> fract(-2.2, 1.2, -1.7, 1.7);
+    fractal<2>(scr, fract, mode, variant, "mandelbrot");
 
-    const char *fname = "./res/mandelbrot_acc.png";
-    bool smooth_color = true;
-    std::vector<int> colors(scr.size());
-
-    fractal(scr, fract, colors, 0, fname, smooth_color);
-}
-
-void triple_mandelbrot() {
-    // Define the size of the image
-    window<int> scr(0, win_width, 0, win_height);
-    // The domain in which we test for points
-	window<double> fract(-1.5, 1.5, -1.5, 1.5);
-
-    const char *fname = "./res/triple_mandelbrot_acc.png";
-    bool smooth_color = true;
-    std::vector<int> colors(scr.size());
-
-    fractal(scr, fract, colors, 1, fname, smooth_color);
-}
-void prewarm_gpu(size_t n=1){       
-    int* dummy;
-    cudaMalloc(&dummy,n*sizeof(int));
-    cudaFree(dummy);
-    
-}
-int main() {
-    if(getDeviceProps("./reports/device_properties.txt")) return 1;
-    prewarm_gpu(win_width * win_height);
-    mandelbrot();
-    triple_mandelbrot();
+    window<double> fract3(-1.5, 1.5, -1.5, 1.5);
+    fractal<3>(scr, fract3, mode, variant, "triple_mandelbrot");
+    return 0;
 }

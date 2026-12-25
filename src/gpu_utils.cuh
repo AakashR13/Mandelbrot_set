@@ -7,11 +7,11 @@
 #include <chrono>
 
 
+#ifndef ENABLE_CUDA_CHECK
 #define ENABLE_CUDA_CHECK 1
+#endif
 
-
-
-void checkCudaError(cudaError_t result, const char* func, const char* file, int line) {
+inline void checkCudaError(cudaError_t result, const char* func, const char* file, int line) {
     if (result != cudaSuccess) {
         std::cerr << "CUDA error at " << file << ":" << line << " code=" << static_cast<unsigned int>(result) 
                   << " \"" << cudaGetErrorString(result) << "\" in " << func << std::endl;
@@ -26,7 +26,7 @@ void checkCudaError(cudaError_t result, const char* func, const char* file, int 
 #endif
 //
 
-int _ConvertSMVer2Cores(int major, int minor) {
+inline int _ConvertSMVer2Cores(int major, int minor) {
     typedef struct {
         int SM;
         int Cores;
@@ -49,7 +49,10 @@ int _ConvertSMVer2Cores(int major, int minor) {
         { 0x80, 64  }, // Ampere Generation (SM 8.0) GA100 class
         { 0x86, 128 }, // Ampere Generation (SM 8.6) GA10x class
         { 0x87, 128 }, // Ampere Generation (SM 8.7) GA10x class
+        { 0x89, 128 }, // Ada Lovelace Generation (SM 8.9) AD10x class
         { 0x90, 128 }, // Hopper Generation (SM 9.0) GH100 class
+        { 0xa0, 128 }, // Blackwell Generation (SM 10.0) GB100 class
+        { 0xc0, 128 }, // Blackwell Generation (SM 12.0) GB20x class
         { -1, -1 }
     };
 
@@ -64,7 +67,7 @@ int _ConvertSMVer2Cores(int major, int minor) {
     return -1;
 }
 
-void printDeviceProperties(int device, std::ofstream &out) {
+inline void printDeviceProperties(int device, std::ofstream &out) {
     cudaDeviceProp deviceProp;
     CUDA_CHECK(cudaGetDeviceProperties(&deviceProp, device));
 
@@ -73,8 +76,12 @@ void printDeviceProperties(int device, std::ofstream &out) {
     out << "  Multiprocessors: " << deviceProp.multiProcessorCount << std::endl;
     out << "  CUDA Cores/MP: " << _ConvertSMVer2Cores(deviceProp.major, deviceProp.minor) << std::endl;
     out << "  Total CUDA Cores: " << _ConvertSMVer2Cores(deviceProp.major, deviceProp.minor) * deviceProp.multiProcessorCount << std::endl;
-    out << "  GPU Max Clock rate: " << deviceProp.clockRate * 1e-3f << " MHz" << std::endl;
-    out << "  Memory Clock rate: " << deviceProp.memoryClockRate * 1e-3f << " MHz" << std::endl;
+    // clockRate / memoryClockRate were removed from cudaDeviceProp in CUDA 13
+    int clockKHz = 0, memClockKHz = 0;
+    CUDA_CHECK(cudaDeviceGetAttribute(&clockKHz, cudaDevAttrClockRate, device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&memClockKHz, cudaDevAttrMemoryClockRate, device));
+    out << "  GPU Max Clock rate: " << clockKHz * 1e-3f << " MHz" << std::endl;
+    out << "  Memory Clock rate: " << memClockKHz * 1e-3f << " MHz" << std::endl;
     out << "  Memory Bus Width: " << deviceProp.memoryBusWidth << "-bit" << std::endl;
     out << "  L2 Cache Size: " << deviceProp.l2CacheSize << " bytes" << std::endl;
     out << "  Max Texture Dimension Size (x,y,z): 1D=(" << deviceProp.maxTexture1D << "), 2D=(" << deviceProp.maxTexture2D[0] << "," << deviceProp.maxTexture2D[1] << "), 3D=(" << deviceProp.maxTexture3D[0] << "," << deviceProp.maxTexture3D[1] << "," << deviceProp.maxTexture3D[2] << ")" << std::endl;
@@ -87,14 +94,13 @@ void printDeviceProperties(int device, std::ofstream &out) {
     out << "  Maximum number of threads per block: " << deviceProp.maxThreadsPerBlock << std::endl;
     out << "  Max dimension size of a thread block (x,y,z): (" << deviceProp.maxThreadsDim[0] << "," << deviceProp.maxThreadsDim[1] << "," << deviceProp.maxThreadsDim[2] << ")" << std::endl;
     out << "  Max dimension size of a grid size (x,y,z): (" << deviceProp.maxGridSize[0] << "," << deviceProp.maxGridSize[1] << "," << deviceProp.maxGridSize[2] << ")" << std::endl;
-    out << "  Concurrent copy and kernel execution: " << (deviceProp.deviceOverlap ? "Yes" : "No") << std::endl;
     out << "  Number of asynchronous engines: " << deviceProp.asyncEngineCount << std::endl;
     out << "  Unified addressing: " << (deviceProp.unifiedAddressing ? "Yes" : "No") << std::endl;
     out << "  Memory pitch: " << deviceProp.memPitch << std::endl;
     out << "-------------------------------------------------------------\n";
 }
 
-int getDeviceProps(const char* filepath){
+inline int getDeviceProps(const char* filepath){
     int nDevices;
     CUDA_CHECK(cudaGetDeviceCount(&nDevices));
 
@@ -113,35 +119,4 @@ int getDeviceProps(const char* filepath){
     return 0;
 }
     
-#define DURATION(val, fname) { \
-    auto start = std::chrono::steady_clock::now(); \
-    val \
-    auto end = std::chrono::steady_clock::now(); \
-    std::cout << "Time to generate " << fname << " = " << std::chrono::duration<double, std::milli>(end - start).count() << " [ms]" << std::endl; \
-}
-
-#define DURATION_MSG(val, fname, msg) { \
-    auto start = std::chrono::steady_clock::now(); \
-    val \
-    auto end = std::chrono::steady_clock::now(); \
-    std::cout << msg << " " << fname << " = " << std::chrono::duration<double, std::milli>(end - start).count() << " [ms]" << std::endl; \
-}
-
-// template<class T>
-// __inline__ __host__ CUDART_DEVICE cudaError_t cudaOccupancyMaxPotentialBlockSize(
-//     int    *minGridSize,
-//     int    *blockSize,
-//     T       func,
-//     size_t  dynamicSMemSize = 0,
-//     int     blockSizeLimit = 0)
-// {
-//     return cudaOccupancyMaxPotentialBlockSizeVariableSMem(minGridSize, blockSize, func, __cudaOccupancyB2DHelper(dynamicSMemSize), blockSizeLimit);
-// }
-
-// minGridSize     = Suggested min grid size to achieve a full machine launch.
-// blockSize       = Suggested block size to achieve maximum occupancy.
-// func            = Kernel function.
-// dynamicSMemSize = Size of dynamically allocated shared memory. Of course, it is known at runtime before any kernel launch. The size of the statically allocated shared memory is not needed as it is inferred by the properties of func.
-// blockSizeLimit  = Maximum size for each block. In the case of 1D kernels, it can coincide with the number of input elements.
-
 #endif
