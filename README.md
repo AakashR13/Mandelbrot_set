@@ -1,6 +1,6 @@
 # Mandelbrot Set: CPU vs GPU
 
-Renders the Mandelbrot set (z² + c) and the "triple" Mandelbrot set (z³ + c) at 8192 × 8192 with up to 500 iterations per pixel. Each image is rendered by six paths, from a single CPU thread to Mariani-Silver on the GPU, and the paths are compared for speed and pixel-level correctness.
+Renders the Mandelbrot set (z² + c) and the "triple" Mandelbrot set (z³ + c) at 8192 × 8192 with up to 500 iterations per pixel. Each image is rendered by seven paths, from a single CPU thread to Mariani-Silver on the GPU, and the paths are compared for speed and pixel-level correctness.
 
 ![Mandelbrot and triple Mandelbrot](docs/preview.png)
 
@@ -14,8 +14,9 @@ Renders the Mandelbrot set (z² + c) and the "triple" Mandelbrot set (z³ + c) a
 | `gpu-streams` | Basic kernel split over 8 streams, with the copies back to the host overlapped with compute |
 | `gpu-silver` | Mariani-Silver: if a rectangle's border pixels all have the same iteration count, fill it without computing the inside; otherwise split it into 4 × 4 and repeat |
 | `gpu-float` | Basic kernel in single precision |
+| `gpu-silver-float` | Mariani-Silver in single precision |
 
-All GPU paths share one iteration function (`src/fractal_kernels.cuh`). `src/mandel.cu` selects the path with a command-line argument: `bin/mandelbrot_acc <basic|streams|silver|float>`.
+All GPU paths share one iteration function (`src/fractal_kernels.cuh`). `src/mandel.cu` selects the path with a command-line argument: `bin/mandelbrot_acc <basic|streams|silver|float|silver-float>`. Every GPU path returns 16-bit iteration counts into pinned host memory, which halves the copy back to the host and speeds it up.
 
 ## Results
 
@@ -23,25 +24,27 @@ All GPU paths share one iteration function (`src/fractal_kernels.cuh`). `src/man
 
 | Variant | Mandelbrot (ms) | Speedup vs 1 thread | Speedup vs 12 threads | Triple (ms) | Speedup vs 1 thread | Speedup vs 12 threads |
 |---|---:|---:|---:|---:|---:|---:|
-| `cpu-1t` | 13,661 | 1.0× | – | 34,480 | 1.0× | – |
-| `cpu-12t` | 2,075 | 6.6× | 1.0× | 5,282 | 6.5× | 1.0× |
-| `gpu-basic` | 512 | 26.7× | 4.1× | 881 | 39.1× | 6.0× |
-| `gpu-streams` | 497 | 27.5× | 4.2× | 878 | 39.3× | 6.0× |
-| `gpu-silver` | 142 | 96.2× | 14.6× | 200 | 172.3× | 26.4× |
-| `gpu-float` | 63 | 216.1× | 32.8× | 74 | 468.8× | 71.8× |
+| `cpu-1t` | 15,576 | 1.0× | – | 39,609 | 1.0× | – |
+| `cpu-12t` | 2,310 | 6.7× | 1.0× | 5,838 | 6.8× | 1.0× |
+| `gpu-basic` | 542 | 28.7× | 4.3× | 963 | 41.1× | 6.1× |
+| `gpu-streams` | 525 | 29.7× | 4.4× | 959 | 41.3× | 6.1× |
+| `gpu-silver` | 139 | 111.8× | 16.6× | 194 | 204.1× | 30.1× |
+| `gpu-float` | 50 | 310.5× | 46.0× | 60 | 658.1× | 97.0× |
+| `gpu-silver-float` | 22 | 705.9× | 104.7× | 22 | 1791.6× | 264.1× |
 
-GPU times include allocating device memory and copying the result back to the host. CPU and GPU times exclude saving the image.
+GPU times include allocating device memory and copying the result back to the host. They exclude allocating the pinned host buffer, which a renderer would allocate once, just as the CPU times exclude allocating their output. Image saving is excluded throughout.
 
 **Correctness.** `make check` compares every image with the `cpu-1t` image, pixel by pixel.
 - `cpu-12t` is identical to `cpu-1t`.
 - The double-precision GPU paths differ in 0.0015% (Mandelbrot) and 0.0026% (triple) of pixels. These are points on the edge of the set, where the GPU's fused multiply-add rounds slightly differently and changes the iteration count.
-- `gpu-silver` matches `gpu-basic` exactly for the Mandelbrot. For the triple fractal, 9 of 67 million pixels differ: Mariani-Silver fills over a detail that sits inside a rectangle whose border pixels all share one value.
-- `gpu-float` differs in about 0.17% of pixels, since single precision loses accuracy near the edge of the set.
+- Mariani-Silver adds almost no error. `gpu-silver` matches `gpu-basic` exactly for the Mandelbrot and differs in 9 of 67 million pixels for the triple fractal. `gpu-silver-float` differs from `gpu-float` in 2 and 9 pixels. Each of these is a detail inside a rectangle whose border pixels all share one value, so the method fills over it.
+- The float paths differ in about 0.17–0.18% of pixels, since single precision loses accuracy near the edge of the set. At deeper zooms float stops being usable whichever method you use.
 
 **What the numbers show.**
-- The GTX 1660 Ti runs double precision at 1/32 of its single-precision rate, which is why `float` is 8–12× faster than `basic`.
-- Streams barely help: copying the result takes about 1.5 ms, against hundreds of milliseconds of compute. A profile confirms that the copies do overlap with the kernels.
-- Mariani-Silver avoids computing most of the image, including the expensive interior of the set, where every pixel runs all 500 iterations.
+- The GTX 1660 Ti runs double precision at 1/32 of its single-precision rate, which is why `float` is 10–16× faster than `basic`.
+- Mariani-Silver avoids computing most of the image, including the expensive interior of the set, where every pixel runs all 500 iterations. It cuts compute by 4–5×.
+- Streams barely help: the copy is small next to the compute, and a profile confirms the copies do overlap with the kernels.
+- At 22 ms, `gpu-silver-float` spends about 8 ms computing and 13 ms copying the 134 MB result. Copying is now the largest cost, and only keeping the result on the GPU (for example, to display it) would avoid it.
 
 ## Requirements
 
