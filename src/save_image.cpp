@@ -34,7 +34,8 @@ std::tuple<int, int, int> get_rgb_smooth(int n, int iter_max) {
 }
 
 
-void plot(window<int> &scr, std::vector<int> &colors, int iter_max, const char *fname, bool smooth_color) {
+template <class T>
+static void plot_impl(window<int> &scr, const T *colors, int iter_max, const char *fname, bool smooth_color) {
     const int width = scr.width(), height = scr.height();
 
     FILE *fp = std::fopen(fname, "wb");
@@ -75,4 +76,12 @@ void plot(window<int> &scr, std::vector<int> &colors, int iter_max, const char *
     png_write_end(png, nullptr);
     png_destroy_write_struct(&png, &info);
     std::fclose(fp);
+}
+
+void plot(window<int> &scr, std::vector<int> &colors, int iter_max, const char *fname, bool smooth_color) {
+    plot_impl(scr, colors.data(), iter_max, fname, smooth_color);
+}
+
+void plot(window<int> &scr, const uint16_t *colors, int iter_max, const char *fname, bool smooth_color) {
+    plot_impl(scr, colors, iter_max, fname, smooth_color);
 }

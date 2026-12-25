@@ -13,7 +13,7 @@ REP_DIR = reports
 VENV = .venv
 PY = $(VENV)/bin/python
 NCU = $(shell which ncu)
-GPU_MODES = basic streams silver float
+GPU_MODES = basic streams silver float silver-float
 
 CPU_SRC = $(SRC_DIR)/mandel.cpp $(SRC_DIR)/save_image.cpp $(SRC_DIR)/utils.cpp
 GPU_SRC = $(SRC_DIR)/mandel.cu $(SRC_DIR)/save_image.cpp

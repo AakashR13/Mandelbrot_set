@@ -25,6 +25,7 @@ VARIANTS = [
     ("gpu-streams", ["./bin/mandelbrot_acc", "streams"], {}),
     ("gpu-silver", ["./bin/mandelbrot_acc", "silver"], {}),
     ("gpu-float", ["./bin/mandelbrot_acc", "float"], {}),
+    ("gpu-silver-float", ["./bin/mandelbrot_acc", "silver-float"], {}),
 ]
 
 DESCRIPTIONS = {
@@ -34,6 +35,7 @@ DESCRIPTIONS = {
     "gpu-streams": "GPU, basic kernel over 8 streams, copies overlapped",
     "gpu-silver": "GPU, Mariani-Silver subdivision (double)",
     "gpu-float": "GPU, basic kernel in single precision",
+    "gpu-silver-float": "GPU, Mariani-Silver in single precision",
 }
 
 
@@ -89,7 +91,7 @@ def main():
         f"- Image: {args.size} x {args.size}, {args.trials} trials per variant",
         f"- GPU: {gpu_name()}; CPU threads: {n_threads}",
         f"- Date: {datetime.date.today().isoformat()}",
-        "- GPU times include device allocation and the copy back to the host; image saving is excluded.",
+        "- GPU times include device allocation and the copy of 16-bit counts back to a pinned host buffer; allocating that buffer and saving the image are excluded.",
         "- \"% px differ\" compares each image with the cpu-1t image, pixel by pixel.",
         "",
     ]

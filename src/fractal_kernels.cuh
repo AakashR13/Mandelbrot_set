@@ -1,9 +1,14 @@
 #ifndef FRACTAL_KERNELS_CUH
 #define FRACTAL_KERNELS_CUH
 
+#include <cstdint>
 #include <cuda_runtime.h>
 #include "window.h"
 #include "params.h"
+
+// Per-pixel iteration count. 16 bits halves the result copy compared with int.
+using dwell_t = uint16_t;
+static_assert(iter_max <= UINT16_MAX, "iter_max must fit in dwell_t");
 
 // Mapping from pixel coordinates to the complex plane, kept in constant memory
 struct FractalParams {
@@ -59,7 +64,7 @@ __device__ int dwell(int x, int y) {
 // One thread per pixel. `colors` points at the first pixel of this chunk;
 // `offset` is that pixel's index in the whole image.
 template <int P, class Real>
-__global__ void basic_kernel(int* colors, size_t offset, size_t count) {
+__global__ void basic_kernel(dwell_t* colors, size_t offset, size_t count) {
     const size_t tix = static_cast<size_t>(blockDim.x) * blockIdx.x + threadIdx.x;
     if (tix >= count) return;
     const size_t g = offset + tix;
@@ -70,6 +75,7 @@ __global__ void basic_kernel(int* colors, size_t offset, size_t count) {
 // Mariani-Silver: if every pixel on a rectangle's border has the same dwell,
 // fill the whole rectangle with it; otherwise subdivide (or, once small,
 // compute every pixel). One block per rectangle, one kernel launch per level.
+// Real selects double or float iteration.
 // ---------------------------------------------------------------------------
 struct Rect { int x0, y0, w, h; };
 
@@ -88,12 +94,12 @@ __device__ __forceinline__ int ms_combine(int a, int b) {
     return (a == b) ? a : MS_DIFF;
 }
 
-__device__ __forceinline__ void ms_store(int* colors, int x, int y, int d) {
-    colors[static_cast<size_t>(y) * win_width + x] = d;
+__device__ __forceinline__ void ms_store(dwell_t* colors, int x, int y, int d) {
+    colors[static_cast<size_t>(y) * win_width + x] = static_cast<dwell_t>(d);
 }
 
-template <int P>
-__global__ void ms_level(int* colors, const Rect* in, Rect* out, int* n_out, bool last) {
+template <int P, class Real>
+__global__ void ms_level(dwell_t* colors, const Rect* in, Rect* out, int* n_out, bool last) {
     const Rect r = in[blockIdx.x];
     const int t = threadIdx.x;
 
@@ -101,7 +107,7 @@ __global__ void ms_level(int* colors, const Rect* in, Rect* out, int* n_out, boo
     if (r.w < 3 || r.h < 3) {
         for (int p = t; p < r.w * r.h; p += blockDim.x) {
             const int x = r.x0 + p % r.w, y = r.y0 + p / r.w;
-            ms_store(colors, x, y, dwell<P, double>(x, y));
+            ms_store(colors, x, y, dwell<P, Real>(x, y));
         }
         return;
     }
@@ -122,7 +128,7 @@ __global__ void ms_level(int* colors, const Rect* in, Rect* out, int* n_out, boo
             if (q < r.h - 2)  { x = r.x0;                y = r.y0 + 1 + q; }
             else              { x = r.x0 + r.w - 1;      y = r.y0 + 1 + q - (r.h - 2); }
         }
-        const int d = dwell<P, double>(x, y);
+        const int d = dwell<P, Real>(x, y);
         ms_store(colors, x, y, d);
         local = ms_combine(local, d);
     }
@@ -143,7 +149,7 @@ __global__ void ms_level(int* colors, const Rect* in, Rect* out, int* n_out, boo
         // 2b. Small enough: compute every interior pixel.
         for (int p = t; p < iw * ih; p += blockDim.x) {
             const int x = r.x0 + 1 + p % iw, y = r.y0 + 1 + p / iw;
-            ms_store(colors, x, y, dwell<P, double>(x, y));
+            ms_store(colors, x, y, dwell<P, Real>(x, y));
         }
     } else if (t == 0) {
         // 2c. Subdivide into MS_SUBDIV x MS_SUBDIV children for the next level.

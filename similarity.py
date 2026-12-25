@@ -48,13 +48,13 @@ def main():
             continue
         ref = load(paths[REFERENCE])
         lines.append(f"{fractal} ({ref.shape[1]}x{ref.shape[0]})")
-        lines.append(f"  {'variant':<14}{'% pixels differ':>17}{'mean abs diff':>15}{'max diff':>10}")
+        lines.append(f"  {'variant':<18}{'% pixels differ':>17}{'mean abs diff':>15}{'max diff':>10}")
         for variant, path in paths.items():
             if variant == REFERENCE:
                 continue
             pct, mean, mx = compare(ref, load(path))
             results[(fractal, variant)] = pct
-            lines.append(f"  {variant:<14}{pct:>16.4f}%{mean:>15.4f}{mx:>10d}")
+            lines.append(f"  {variant:<18}{pct:>16.4f}%{mean:>15.4f}{mx:>10d}")
         lines.append("")
 
     text = "\n".join(lines)
