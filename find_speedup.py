@@ -1,5 +1,9 @@
-"""Build every path at one image size, time it over several trials, check its
-output against the CPU reference, and write reports/speedup_report.md.
+"""Benchmark every path at one image size and write reports/speedup_report.md.
+
+Steps: build; one discarded warm-up round; N timed rounds (variants
+interleaved, no image saving); one verification run that saves colour
+images and raw counts; pixel-by-pixel count comparison. GPU clock and
+temperature are sampled throughout.
 
 Usage: python find_speedup.py [--size 8192] [--trials 10]
 """
@@ -10,37 +14,82 @@ import os
 import statistics
 import subprocess
 import sys
+import threading
 
 import similarity
 
 TIMINGS = "./reports/timings.csv"
 REPORT = "./reports/speedup_report.md"
 FRACTALS = ["mandelbrot", "triple_mandelbrot"]
+N_THREADS = os.cpu_count()
 
-# (variant label, command, extra environment)
+# (label, command, extra environment, description)
 VARIANTS = [
-    ("cpu-1t", ["./bin/mandelbrot_nonacc"], {"OMP_NUM_THREADS": "1"}),
-    ("cpu-{n}t", ["./bin/mandelbrot_nonacc"], {"OMP_NUM_THREADS": str(os.cpu_count())}),
-    ("gpu-basic", ["./bin/mandelbrot_acc", "basic"], {}),
-    ("gpu-silver", ["./bin/mandelbrot_acc", "silver"], {}),
-    ("gpu-float", ["./bin/mandelbrot_acc", "float"], {}),
-    ("gpu-silver-float", ["./bin/mandelbrot_acc", "silver-float"], {}),
+    ("cpu-1t", ["./bin/mandelbrot_nonacc"], {"OMP_NUM_THREADS": "1"}, "CPU, 1 thread"),
+    (f"cpu-{N_THREADS}t", ["./bin/mandelbrot_nonacc"], {"OMP_NUM_THREADS": str(N_THREADS)},
+     "CPU, OpenMP, all threads"),
+    ("gpu-basic", ["./bin/mandelbrot_acc", "basic"], {}, "GPU, one thread per pixel (double)"),
+    ("gpu-silver", ["./bin/mandelbrot_acc", "silver"], {}, "GPU, Mariani-Silver (double)"),
+    ("gpu-float", ["./bin/mandelbrot_acc", "float"], {}, "GPU, one thread per pixel (float)"),
+    ("gpu-silver-float", ["./bin/mandelbrot_acc", "silver-float"], {}, "GPU, Mariani-Silver (float)"),
 ]
 
-DESCRIPTIONS = {
-    "cpu-1t": "CPU, 1 thread",
-    "cpu-{n}t": "CPU, OpenMP, all threads",
-    "gpu-basic": "GPU, one thread per pixel (double)",
-    "gpu-silver": "GPU, Mariani-Silver subdivision (double)",
-    "gpu-float": "GPU, basic kernel in single precision",
-    "gpu-silver-float": "GPU, Mariani-Silver in single precision",
-}
 
-
-def run(cmd, env=None):
-    result = subprocess.run(cmd, env={**os.environ, **(env or {})})
+def run(cmd, env=None, quiet=False):
+    result = subprocess.run(cmd, env={**os.environ, **(env or {})},
+                            stdout=subprocess.DEVNULL if quiet else None)
     if result.returncode != 0:
         sys.exit(f"Command failed ({result.returncode}): {' '.join(cmd)}")
+
+
+def run_round(size, flags):
+    for _label, cmd, env, _desc in VARIANTS:
+        run(cmd + ["--size", str(size)] + flags, env, quiet=True)
+
+
+class GpuSampler:
+    """Polls nvidia-smi in the background: temperature always, SM clock while the GPU is busy."""
+
+    def __init__(self, interval_ms=100):
+        self.busy_clocks = []
+        self.temps = []
+        self.proc = None
+        self.interval_ms = interval_ms
+
+    def __enter__(self):
+        try:
+            self.proc = subprocess.Popen(
+                ["nvidia-smi", "--query-gpu=utilization.gpu,clocks.sm,temperature.gpu",
+                 "--format=csv,noheader,nounits", f"-lms={self.interval_ms}"],
+                stdout=subprocess.PIPE, text=True)
+        except OSError:
+            return self
+        threading.Thread(target=self._read, daemon=True).start()
+        return self
+
+    def _read(self):
+        for line in self.proc.stdout:
+            try:
+                util, clock, temp = (float(x) for x in line.split(","))
+            except ValueError:
+                continue
+            self.temps.append(temp)
+            if util >= 10:
+                self.busy_clocks.append(clock)
+
+    def __exit__(self, *exc):
+        if self.proc:
+            self.proc.terminate()
+            self.proc.wait()
+
+    def summary(self):
+        if not self.temps:
+            return "clock and temperature not available"
+        temp = f"temperature {min(self.temps):.0f}–{max(self.temps):.0f} °C"
+        if not self.busy_clocks:
+            return temp + "; GPU runs too short to sample the clock"
+        c = self.busy_clocks
+        return f"SM clock {min(c):.0f}–{max(c):.0f} MHz while busy (median {statistics.median(c):.0f}), " + temp
 
 
 def gpu_name():
@@ -53,62 +102,95 @@ def gpu_name():
 
 
 def read_timings():
-    times = {}
+    """{(variant, fractal): {"total": [...], "compute": [...], "copy": [...]}}"""
+    data = {}
     with open(TIMINGS) as f:
-        for variant, fractal, _size, ms in csv.reader(f):
-            times.setdefault((variant, fractal), []).append(float(ms))
-    return times
+        for variant, fractal, _size, total, compute, copy in csv.reader(f):
+            d = data.setdefault((variant, fractal), {"total": [], "compute": [], "copy": []})
+            d["total"].append(float(total))
+            d["compute"].append(float(compute))
+            d["copy"].append(float(copy))
+    return data
+
+
+def quartiles(values):
+    if len(values) < 2:
+        return values[0], values[0]
+    q = statistics.quantiles(values, n=4, method="inclusive")
+    return q[0], q[2]
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--size", type=int, default=8192, help="image width and height in pixels")
-    parser.add_argument("--trials", type=int, default=10, help="runs per variant")
+    parser.add_argument("--trials", type=int, default=10, help="timed runs per variant")
     args = parser.parse_args()
 
     run(["make", "build", "build-gpu"])
-    os.makedirs("./res", exist_ok=True)
     os.makedirs("./reports", exist_ok=True)
-    if os.path.exists(TIMINGS):
+
+    with GpuSampler() as sampler:
+        print("Warm-up round (discarded)...", flush=True)
+        if os.path.exists(TIMINGS):
+            os.remove(TIMINGS)
+        run_round(args.size, ["--no-save"])
         os.remove(TIMINGS)
 
-    n_threads = os.cpu_count()
-    labels = [v[0].format(n=n_threads) for v in VARIANTS]
-    for trial in range(1, args.trials + 1):
-        print(f"\n--- Trial {trial}/{args.trials} ---", flush=True)
-        for _label, cmd, env in VARIANTS:
-            run(cmd + ["--size", str(args.size)], env)
+        for trial in range(1, args.trials + 1):
+            print(f"Trial {trial}/{args.trials}...", flush=True)
+            run_round(args.size, ["--no-save"])
+        times = read_timings()
 
-    print("\n--- Checking images ---", flush=True)
-    diffs = similarity.main()
+    print("Verification run (saves images and counts)...", flush=True)
+    run_round(args.size, ["--save-counts"])
+    # Keep only the timed trials in timings.csv
+    with open(TIMINGS, "w", newline="") as f:
+        w = csv.writer(f)
+        for (variant, fractal), d in times.items():
+            for row in zip(d["total"], d["compute"], d["copy"]):
+                w.writerow([variant, fractal, args.size, *row])
 
-    times = read_timings()
+    print("Comparing counts...", flush=True)
+    diffs = similarity.main(".")
+
+    ref_n = f"cpu-{N_THREADS}t"
     lines = [
         "# Speedup report",
         "",
-        f"- Image: {args.size} x {args.size}, {args.trials} trials per variant",
-        f"- GPU: {gpu_name()}; CPU threads: {n_threads}",
-        f"- Date: {datetime.date.today().isoformat()}",
-        "- GPU times include device allocation and the copy of 16-bit counts back to a pinned host buffer; allocating that buffer and saving the image are excluded.",
-        "- \"% px differ\" compares each image with the cpu-1t image, pixel by pixel.",
+        f"- Image: {args.size} x {args.size}; {args.trials} timed trials per variant after one discarded "
+        "warm-up round, variants interleaved within each trial.",
+        f"- GPU: {gpu_name()}; {sampler.summary()}.",
+        f"- CPU threads: {N_THREADS}. Date: {datetime.date.today().isoformat()}.",
+        "- Time = wall clock for device allocation, compute and the copy of 16-bit counts to a pinned host "
+        "buffer. Compute and copy are measured with CUDA events. Allocating the host buffer and saving "
+        "images are excluded.",
+        "- Speedups use medians. \"% px differ\" and \"max Δ iter\" compare iteration counts with cpu-1t, "
+        "pixel by pixel.",
         "",
     ]
     for fractal in FRACTALS:
-        base1 = statistics.mean(times[("cpu-1t", fractal)])
-        baseN = statistics.mean(times[(f"cpu-{n_threads}t", fractal)])
+        base1 = statistics.median(times[("cpu-1t", fractal)]["total"])
+        baseN = statistics.median(times[(ref_n, fractal)]["total"])
         lines += [
             f"## {fractal}",
             "",
-            "| Variant | Description | Time (ms) | vs cpu-1t | vs cpu-%dt | %% px differ |" % n_threads,
-            "|---|---|---:|---:|---:|---:|",
+            f"| Variant | Description | Median ms (IQR) | Mean ms | Compute / copy ms | vs cpu-1t "
+            f"| vs {ref_n} | % px differ | max Δ iter |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|",
         ]
-        for (raw, _cmd, _env), label in zip(VARIANTS, labels):
-            t = times[(label, fractal)]
-            mean = statistics.mean(t)
-            sd = statistics.stdev(t) if len(t) > 1 else 0.0
-            diff = "ref" if label == "cpu-1t" else f"{diffs.get((fractal, label), float('nan')):.4f}"
-            lines.append(f"| {label} | {DESCRIPTIONS[raw]} | {mean:.2f} ± {sd:.2f} "
-                         f"| {base1 / mean:.1f}x | {baseN / mean:.1f}x | {diff} |")
+        for label, _cmd, _env, desc in VARIANTS:
+            d = times[(label, fractal)]
+            med = statistics.median(d["total"])
+            q1, q3 = quartiles(d["total"])
+            split = ("–" if label.startswith("cpu")
+                     else f"{statistics.median(d['compute']):.1f} / {statistics.median(d['copy']):.1f}")
+            if label == "cpu-1t":
+                pct, mx = "ref", "ref"
+            else:
+                r = diffs.get((fractal, label))
+                pct, mx = (f"{r['pct']:.4f}", str(r["max"])) if r else ("n/a", "n/a")
+            lines.append(f"| {label} | {desc} | {med:.2f} ({q1:.2f}–{q3:.2f}) | {statistics.mean(d['total']):.2f} "
+                         f"| {split} | {base1 / med:.1f}x | {baseN / med:.1f}x | {pct} | {mx} |")
         lines.append("")
 
     text = "\n".join(lines)

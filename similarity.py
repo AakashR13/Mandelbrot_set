@@ -1,8 +1,12 @@
-"""Pixel-by-pixel comparison of every variant's image against the CPU reference.
+"""Compare every variant's iteration counts with the CPU reference, pixel by pixel.
 
-For each fractal, compares res/<fractal>_<variant>.png with
-res/<fractal>_cpu-1t.png and writes the results to reports/similarity.txt.
+Reads the lossless 16-bit count images res/counts/<fractal>_<variant>.png
+(written with --save-counts) and compares each with the cpu-1t counts.
+Writes reports/similarity.txt.
+
+Usage: python similarity.py [--dir OUT_DIR]   (default: current directory)
 """
+import argparse
 import glob
 import os
 import sys
@@ -10,60 +14,76 @@ import sys
 import numpy as np
 from PIL import Image
 
-RES_DIR = "./res"
-OUT_FILE = "./reports/similarity.txt"
 FRACTALS = ["mandelbrot", "triple_mandelbrot"]
 REFERENCE = "cpu-1t"
 
 
-def load(path):
-    return np.asarray(Image.open(path).convert("RGB"), dtype=np.uint8)
+def load_counts(path):
+    img = Image.open(path)
+    if img.mode not in ("I;16", "I;16B", "I"):
+        raise ValueError(f"{path} is not a 16-bit count image (mode {img.mode})")
+    return np.asarray(img).astype(np.int32)
 
 
-def compare(ref, img):
-    """Return (% of pixels that differ, mean abs channel diff, max abs channel diff)."""
-    if ref.shape != img.shape:
-        raise ValueError(f"size mismatch: {ref.shape} vs {img.shape}")
-    diff = np.abs(ref.astype(np.int16) - img.astype(np.int16)).astype(np.uint8)
-    differing = diff.any(axis=2)
-    return 100.0 * differing.mean(), float(diff.mean()), int(diff.max())
+def compare(ref, other):
+    """Return dict: pct (% of pixels that differ), mean and max |delta iterations|."""
+    if ref.shape != other.shape:
+        raise ValueError(f"size mismatch: {ref.shape} vs {other.shape}")
+    delta = np.abs(ref - other)
+    return {"pct": 100.0 * np.count_nonzero(delta) / delta.size,
+            "mean": float(delta.mean()), "max": int(delta.max())}
 
 
-def variants_for(fractal):
-    prefix = os.path.join(RES_DIR, fractal + "_")
-    paths = sorted(glob.glob(prefix + "*.png"))
-    return {p[len(prefix):-4]: p for p in paths if "_comparison" not in p}
+def count_files(out_dir, fractal):
+    """{variant: path} for one fractal."""
+    prefix = os.path.join(out_dir, "res", "counts", fractal + "_")
+    found = {p[len(prefix):-4]: p for p in sorted(glob.glob(prefix + "*.png"))}
+    # Variant names have no underscore, so "mandelbrot_" doesn't match triple_mandelbrot files.
+    return {v: p for v, p in found.items() if "_" not in v}
 
 
-def main():
+def compare_dir(out_dir=".", reference=REFERENCE):
+    """Compare all variants with `reference`. Returns {(fractal, variant): stats}."""
     results = {}
-    lines = [f"Pixel comparison against {REFERENCE}", ""]
     for fractal in FRACTALS:
-        paths = variants_for(fractal)
-        # Only consider variants whose name has no further underscore part
-        # (so "mandelbrot_*" doesn't pick up "mandelbrot_triple..." files).
-        paths = {v: p for v, p in paths.items() if "_" not in v}
-        if REFERENCE not in paths:
-            print(f"No reference image for {fractal} ({REFERENCE}); skipping.", file=sys.stderr)
+        files = count_files(out_dir, fractal)
+        if reference not in files:
+            print(f"No {reference} counts for {fractal} in {out_dir}; skipping.", file=sys.stderr)
             continue
-        ref = load(paths[REFERENCE])
-        lines.append(f"{fractal} ({ref.shape[1]}x{ref.shape[0]})")
-        lines.append(f"  {'variant':<18}{'% pixels differ':>17}{'mean abs diff':>15}{'max diff':>10}")
-        for variant, path in paths.items():
-            if variant == REFERENCE:
-                continue
-            pct, mean, mx = compare(ref, load(path))
-            results[(fractal, variant)] = pct
-            lines.append(f"  {variant:<18}{pct:>16.4f}%{mean:>15.4f}{mx:>10d}")
-        lines.append("")
+        ref = load_counts(files[reference])
+        for variant, path in files.items():
+            if variant != reference:
+                results[(fractal, variant)] = compare(ref, load_counts(path))
+    return results
 
-    text = "\n".join(lines)
+
+def format_table(results, out_dir="."):
+    lines = [f"Iteration counts compared with {REFERENCE}, pixel by pixel", ""]
+    for fractal in FRACTALS:
+        rows = {v: r for (f, v), r in results.items() if f == fractal}
+        if not rows:
+            continue
+        shape = load_counts(count_files(out_dir, fractal)[REFERENCE]).shape
+        lines.append(f"{fractal} ({shape[1]}x{shape[0]})")
+        lines.append(f"  {'variant':<18}{'% pixels differ':>17}{'mean |d iter|':>15}{'max |d iter|':>14}")
+        for v, r in rows.items():
+            lines.append(f"  {v:<18}{r['pct']:>16.4f}%{r['mean']:>15.4f}{r['max']:>14d}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main(out_dir="."):
+    results = compare_dir(out_dir)
+    text = format_table(results, out_dir)
     print(text)
-    os.makedirs(os.path.dirname(OUT_FILE), exist_ok=True)
-    with open(OUT_FILE, "w") as f:
+    report = os.path.join(out_dir, "reports", "similarity.txt")
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    with open(report, "w") as f:
         f.write(text + "\n")
     return results
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--dir", default=".", help="folder containing res/ and reports/")
+    main(parser.parse_args().dir)

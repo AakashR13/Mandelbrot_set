@@ -12,7 +12,7 @@
 #include "params.h"
 #include "cli.h"
 
-// GPU implementation. Usage: mandelbrot_acc <basic|silver|float|silver-float> [--size N] [--out DIR]
+// GPU implementation. Usage: mandelbrot_acc <basic|silver|float|silver-float> [--size N] [--out DIR] [--no-save] [--save-counts]
 //   basic   - one thread per pixel, double precision
 //   silver  - Mariani-Silver border-tracing subdivision, double precision
 //   float   - basic kernel in single precision
@@ -25,18 +25,17 @@ enum class Mode { Basic, Silver, Float, SilverFloat };
 static size_t blocks_for(size_t n) { return (n + THREADS - 1) / THREADS; }
 
 template <int P>
-static void run_basic(dwell_t* d_colors, dwell_t* h_colors, size_t n, bool use_float) {
+// Launch the compute only; fractal() copies the result back and times both parts.
+static void run_basic(dwell_t* d_colors, size_t n, bool use_float) {
     if (use_float)
         basic_kernel<P, float><<<blocks_for(n), THREADS>>>(d_colors, 0, n);
     else
         basic_kernel<P, double><<<blocks_for(n), THREADS>>>(d_colors, 0, n);
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaMemcpy(h_colors, d_colors, n * sizeof(dwell_t), cudaMemcpyDeviceToHost));
 }
 
 template <int P>
-static void run_silver(dwell_t* d_colors, dwell_t* h_colors, int width, int height, bool use_float) {
-    const size_t n_pixels = static_cast<size_t>(width) * height;
+static void run_silver(dwell_t* d_colors, int width, int height, bool use_float) {
     // Children are only made from rectangles wider/taller than MS_MIN_SIZE, so
     // every rectangle is at least MS_MIN_SIZE / MS_SUBDIV pixels per side.
     const int min_side = MS_MIN_SIZE / MS_SUBDIV;
@@ -75,7 +74,6 @@ static void run_silver(dwell_t* d_colors, dwell_t* h_colors, int width, int heig
         std::swap(d_in, d_out);
     }
 
-    CUDA_CHECK(cudaMemcpy(h_colors, d_colors, n_pixels * sizeof(dwell_t), cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaFree(d_in));
     CUDA_CHECK(cudaFree(d_out));
     CUDA_CHECK(cudaFree(d_n_out));
@@ -92,24 +90,45 @@ static void fractal(window<int>& scr, window<double>& fract, Mode mode, const Op
     dwell_t* h_colors;
     CUDA_CHECK(cudaMallocHost(&h_colors, n * sizeof(dwell_t)));
 
-    // Timed: device allocation, compute, and copy back to the host.
+    cudaEvent_t ev_start, ev_computed, ev_copied;
+    CUDA_CHECK(cudaEventCreate(&ev_start));
+    CUDA_CHECK(cudaEventCreate(&ev_computed));
+    CUDA_CHECK(cudaEventCreate(&ev_copied));
+
+    // Total (wall clock): device allocation, compute and copy back to the host.
+    // CUDA events split it into compute and copy.
     auto start = std::chrono::steady_clock::now();
     dwell_t* d_colors;
     CUDA_CHECK(cudaMalloc(&d_colors, n * sizeof(dwell_t)));
+    CUDA_CHECK(cudaEventRecord(ev_start));
     switch (mode) {
-        case Mode::Basic:   run_basic<P>(d_colors, h_colors, n, false); break;
-        case Mode::Float:   run_basic<P>(d_colors, h_colors, n, true);  break;
-        case Mode::Silver:  run_silver<P>(d_colors, h_colors, scr.width(), scr.height(), false); break;
-        case Mode::SilverFloat: run_silver<P>(d_colors, h_colors, scr.width(), scr.height(), true); break;
+        case Mode::Basic:       run_basic<P>(d_colors, n, false); break;
+        case Mode::Float:       run_basic<P>(d_colors, n, true);  break;
+        case Mode::Silver:      run_silver<P>(d_colors, scr.width(), scr.height(), false); break;
+        case Mode::SilverFloat: run_silver<P>(d_colors, scr.width(), scr.height(), true);  break;
     }
+    CUDA_CHECK(cudaEventRecord(ev_computed));
+    CUDA_CHECK(cudaMemcpy(h_colors, d_colors, n * sizeof(dwell_t), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaEventRecord(ev_copied));
+    CUDA_CHECK(cudaEventSynchronize(ev_copied));
     CUDA_CHECK(cudaFree(d_colors));
     auto end = std::chrono::steady_clock::now();
+
     const double ms = std::chrono::duration<double, std::milli>(end - start).count();
+    float compute_ms = 0, copy_ms = 0;
+    CUDA_CHECK(cudaEventElapsedTime(&compute_ms, ev_start, ev_computed));
+    CUDA_CHECK(cudaEventElapsedTime(&copy_ms, ev_computed, ev_copied));
+    CUDA_CHECK(cudaEventDestroy(ev_start));
+    CUDA_CHECK(cudaEventDestroy(ev_computed));
+    CUDA_CHECK(cudaEventDestroy(ev_copied));
 
-    std::cout << variant << " " << name << ": " << ms << " ms" << std::endl;
+    std::cout << variant << " " << name << ": " << ms << " ms (compute " << compute_ms
+              << ", copy " << copy_ms << ")" << std::endl;
 
-    const std::string fname = opt.res(name + "_" + variant + ".png");
-    plot(scr, h_colors, kDefaultIter, fname.c_str(), true);
+    if (opt.save_image)
+        plot(scr, h_colors, kDefaultIter, opt.res(name + "_" + variant + ".png").c_str(), true);
+    if (opt.save_counts)
+        save_counts(scr, h_colors, opt.counts(name + "_" + variant + ".png").c_str());
     CUDA_CHECK(cudaFreeHost(h_colors));
 
     std::ofstream out(opt.report("timings.csv"), std::ios::app);
@@ -117,11 +136,11 @@ static void fractal(window<int>& scr, window<double>& fract, Mode mode, const Op
         std::cerr << "Unable to open reports/timings.csv" << std::endl;
         return;
     }
-    out << variant << "," << name << "," << scr.width() << "," << ms << "\n";
+    out << variant << "," << name << "," << scr.width() << "," << ms << "," << compute_ms << "," << copy_ms << "\n";
 }
 
 int main(int argc, char** argv) {
-    static const char* usage = "Usage: mandelbrot_acc <basic|silver|float|silver-float> [--size N] [--out DIR]";
+    static const char* usage = "Usage: mandelbrot_acc <basic|silver|float|silver-float> [--size N] [--out DIR] [--no-save] [--save-counts]";
     Options opt = parse_options(argc, argv, usage);
     if (opt.mode.empty()) opt.mode = "basic";
     const char* arg = opt.mode.c_str();

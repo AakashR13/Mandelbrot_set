@@ -11,7 +11,7 @@
 #include "params.h"
 #include "cli.h"
 
-// CPU reference implementation. Usage: mandelbrot_nonacc [--size N] [--out DIR]
+// CPU reference implementation. Usage: mandelbrot_nonacc [--size N] [--out DIR] [--no-save] [--save-counts]
 // Thread count comes from OMP_NUM_THREADS;
 // the run is labelled cpu-<threads>t in reports/timings.csv.
 
@@ -60,19 +60,23 @@ static void fractal(window<int> &scr, window<double> &fract, F func, const Optio
 
 	std::cout << variant << " " << name << ": " << ms << " ms" << std::endl;
 
-	const std::string fname = opt.res(name + "_" + variant + ".png");
-	plot(scr, colors, kDefaultIter, fname.c_str(), true);
+	if (opt.save_image)
+		plot(scr, colors, kDefaultIter, opt.res(name + "_" + variant + ".png").c_str(), true);
+	if (opt.save_counts) {
+		const std::vector<uint16_t> counts(colors.begin(), colors.end());
+		save_counts(scr, counts.data(), opt.counts(name + "_" + variant + ".png").c_str());
+	}
 
 	std::ofstream out(opt.report("timings.csv"), std::ios::app);
 	if (!out) {
 		std::cerr << "Unable to open reports/timings.csv" << std::endl;
 		return;
 	}
-	out << variant << "," << name << "," << scr.width() << "," << ms << "\n";
+	out << variant << "," << name << "," << scr.width() << "," << ms << "," << ms << ",0\n";
 }
 
 int main(int argc, char** argv) {
-	const Options opt = parse_options(argc, argv, "Usage: mandelbrot_nonacc [--size N] [--out DIR]");
+	const Options opt = parse_options(argc, argv, "Usage: mandelbrot_nonacc [--size N] [--out DIR] [--no-save] [--save-counts]");
 	window<int> scr(0, opt.size, 0, opt.size);
 
 	window<double> fract(-2.2, 1.2, -1.7, 1.7);

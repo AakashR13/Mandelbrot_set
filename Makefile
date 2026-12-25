@@ -36,11 +36,11 @@ build-gpu: prepare
 run: run-cpu run-gpu
 
 run-cpu:
-	OMP_NUM_THREADS=1 $(OUTPUT_DIR)/mandelbrot_nonacc
-	$(OUTPUT_DIR)/mandelbrot_nonacc
+	OMP_NUM_THREADS=1 $(OUTPUT_DIR)/mandelbrot_nonacc --save-counts
+	$(OUTPUT_DIR)/mandelbrot_nonacc --save-counts
 
 run-gpu:
-	@for m in $(GPU_MODES); do $(OUTPUT_DIR)/mandelbrot_acc $$m || exit 1; done
+	@for m in $(GPU_MODES); do $(OUTPUT_DIR)/mandelbrot_acc $$m --save-counts || exit 1; done
 
 check:
 	$(PY) similarity.py
