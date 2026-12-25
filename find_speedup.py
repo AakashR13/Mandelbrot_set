@@ -66,7 +66,7 @@ def main():
     parser.add_argument("--trials", type=int, default=10, help="runs per variant")
     args = parser.parse_args()
 
-    run(["make", f"SIZE={args.size}", "build", "build-gpu"])
+    run(["make", "build", "build-gpu"])
     os.makedirs("./res", exist_ok=True)
     os.makedirs("./reports", exist_ok=True)
     if os.path.exists(TIMINGS):
@@ -77,7 +77,7 @@ def main():
     for trial in range(1, args.trials + 1):
         print(f"\n--- Trial {trial}/{args.trials} ---", flush=True)
         for _label, cmd, env in VARIANTS:
-            run(cmd, env)
+            run(cmd + ["--size", str(args.size)], env)
 
     print("\n--- Checking images ---", flush=True)
     diffs = similarity.main()

@@ -1,10 +1,8 @@
-# Image size (pixels per side); e.g. `make SIZE=2048 build build-gpu`
-SIZE ?= 8192
-
 CXX = g++
-CXXFLAGS = -std=c++11 -O3 -fopenmp -fcx-limited-range -DWIN_SIZE=$(SIZE)
+CXXFLAGS = -std=c++17 -O3 -fopenmp -fcx-limited-range
 NVCC = nvcc
-NVCCFLAGS = -arch=native -std=c++17 -O3 -DWIN_SIZE=$(SIZE)
+NVCC_ARCH ?= -arch=native
+NVCCFLAGS = $(NVCC_ARCH) -std=c++17 -O3
 LDFLAGS = -lpng
 OUTPUT_DIR = bin
 SRC_DIR = src
@@ -28,11 +26,11 @@ venv:
 	$(VENV)/bin/pip install --quiet numpy pillow
 
 build: prepare
-	@echo "Building CPU version (SIZE=$(SIZE))..."
+	@echo "Building CPU version..."
 	$(CXX) $(CXXFLAGS) $(CPU_SRC) $(LDFLAGS) -o $(OUTPUT_DIR)/mandelbrot_nonacc
 
 build-gpu: prepare
-	@echo "Building GPU version (SIZE=$(SIZE))..."
+	@echo "Building GPU version..."
 	$(NVCC) $(NVCCFLAGS) $(GPU_SRC) $(LDFLAGS) -o $(OUTPUT_DIR)/mandelbrot_acc
 
 run: run-cpu run-gpu

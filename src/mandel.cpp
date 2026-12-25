@@ -9,8 +9,10 @@
 #include "window.h"
 #include "save_image.h"
 #include "params.h"
+#include "cli.h"
 
-// CPU reference implementation. Thread count comes from OMP_NUM_THREADS;
+// CPU reference implementation. Usage: mandelbrot_nonacc [--size N] [--out DIR]
+// Thread count comes from OMP_NUM_THREADS;
 // the run is labelled cpu-<threads>t in reports/timings.csv.
 
 using Complex = std::complex<double>;
@@ -21,12 +23,12 @@ static Complex scale(const window<int> &scr, const window<double> &fr, double x,
 	               y / (double)scr.height() * fr.height() + fr.y_min());
 }
 
-// Number of iterations before the point escapes (|z| >= 2), capped at iter_max
+// Number of iterations before the point escapes (|z| >= 2), capped at kDefaultIter
 template <class F>
 static int escape(Complex c, F func) {
 	Complex z(0);
 	int iter = 0;
-	while (std::norm(z) < 4.0 && iter < iter_max) {
+	while (std::norm(z) < 4.0 && iter < kDefaultIter) {
 		z = func(z, c);
 		iter++;
 	}
@@ -47,7 +49,7 @@ static void get_number_iterations(const window<int> &scr, const window<double> &
 }
 
 template <class F>
-static void fractal(window<int> &scr, window<double> &fract, F func, const std::string &name) {
+static void fractal(window<int> &scr, window<double> &fract, F func, const Options &opt, const std::string &name) {
 	const std::string variant = "cpu-" + std::to_string(omp_get_max_threads()) + "t";
 	std::vector<int> colors(scr.size());
 
@@ -58,25 +60,26 @@ static void fractal(window<int> &scr, window<double> &fract, F func, const std::
 
 	std::cout << variant << " " << name << ": " << ms << " ms" << std::endl;
 
-	const std::string fname = "./res/" + name + "_" + variant + ".png";
-	plot(scr, colors, iter_max, fname.c_str(), true);
+	const std::string fname = opt.res(name + "_" + variant + ".png");
+	plot(scr, colors, kDefaultIter, fname.c_str(), true);
 
-	std::ofstream out("./reports/timings.csv", std::ios::app);
+	std::ofstream out(opt.report("timings.csv"), std::ios::app);
 	if (!out) {
 		std::cerr << "Unable to open reports/timings.csv" << std::endl;
 		return;
 	}
-	out << variant << "," << name << "," << win_width << "," << ms << "\n";
+	out << variant << "," << name << "," << scr.width() << "," << ms << "\n";
 }
 
-int main() {
-	window<int> scr(0, win_width, 0, win_height);
+int main(int argc, char** argv) {
+	const Options opt = parse_options(argc, argv, "Usage: mandelbrot_nonacc [--size N] [--out DIR]");
+	window<int> scr(0, opt.size, 0, opt.size);
 
 	window<double> fract(-2.2, 1.2, -1.7, 1.7);
-	fractal(scr, fract, [](Complex z, Complex c) { return z * z + c; }, "mandelbrot");
+	fractal(scr, fract, [](Complex z, Complex c) { return z * z + c; }, opt, "mandelbrot");
 
 	window<double> fract3(-1.5, 1.5, -1.5, 1.5);
-	fractal(scr, fract3, [](Complex z, Complex c) { return z * z * z + c; }, "triple_mandelbrot");
+	fractal(scr, fract3, [](Complex z, Complex c) { return z * z * z + c; }, opt, "triple_mandelbrot");
 
 	return 0;
 }

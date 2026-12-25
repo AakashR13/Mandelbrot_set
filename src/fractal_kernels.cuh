@@ -8,11 +8,14 @@
 
 // Per-pixel iteration count. 16 bits halves the result copy compared with int.
 using dwell_t = uint16_t;
-static_assert(iter_max <= UINT16_MAX, "iter_max must fit in dwell_t");
+constexpr int kMaxDwell = UINT16_MAX;   // iter_max must not exceed this
 
 // Mapping from pixel coordinates to the complex plane, kept in constant memory
 struct FractalParams {
-    double scr_width;
+    int width;              // image size in pixels
+    int height;
+    int iter_max;           // iteration limit
+    double scr_width;       // width and height as doubles, for the coordinate mapping
     double scr_height;
     double fr_x_min;
     double fr_y_min;
@@ -21,8 +24,9 @@ struct FractalParams {
 
     FractalParams() = default;
 
-    FractalParams(const window<int>& scr, const window<double>& fract)
-    :   scr_width(scr.width()), scr_height(scr.height()),
+    FractalParams(const window<int>& scr, const window<double>& fract, int iter)
+    :   width(scr.width()), height(scr.height()), iter_max(iter),
+        scr_width(scr.width()), scr_height(scr.height()),
         fr_x_min(fract.x_min()), fr_y_min(fract.y_min()),
         fr_x_dif(fract.x_max() - fract.x_min()), fr_y_dif(fract.y_max() - fract.y_min())
         {}
@@ -44,7 +48,7 @@ __device__ int dwell(int x, int y) {
 
     Real z_real = 0, z_imag = 0;
     int iter = 0;
-    while (iter < iter_max && z_real * z_real + z_imag * z_imag < Real(4)) {
+    while (iter < d_params.iter_max && z_real * z_real + z_imag * z_imag < Real(4)) {
         Real re, im;
         if constexpr (P == 2) {
             re = fmaR(z_real, z_real, fmaR(-z_imag, z_imag, c_real));     // zr^2 - zi^2 + cr
@@ -68,7 +72,7 @@ __global__ void basic_kernel(dwell_t* colors, size_t offset, size_t count) {
     const size_t tix = static_cast<size_t>(blockDim.x) * blockIdx.x + threadIdx.x;
     if (tix >= count) return;
     const size_t g = offset + tix;
-    colors[tix] = dwell<P, Real>(static_cast<int>(g % win_width), static_cast<int>(g / win_width));
+    colors[tix] = dwell<P, Real>(static_cast<int>(g % d_params.width), static_cast<int>(g / d_params.width));
 }
 
 // ---------------------------------------------------------------------------
@@ -95,7 +99,7 @@ __device__ __forceinline__ int ms_combine(int a, int b) {
 }
 
 __device__ __forceinline__ void ms_store(dwell_t* colors, int x, int y, int d) {
-    colors[static_cast<size_t>(y) * win_width + x] = static_cast<dwell_t>(d);
+    colors[static_cast<size_t>(y) * d_params.width + x] = static_cast<dwell_t>(d);
 }
 
 template <int P, class Real>
