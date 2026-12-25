@@ -7,9 +7,8 @@
 #include <chrono>
 
 
-#define ENABLE_CUDA_CHECK 0
-#define ENABLE_STREAMS 0
-#define N_STREAMS 3
+#define ENABLE_CUDA_CHECK 1
+
 
 
 void checkCudaError(cudaError_t result, const char* func, const char* file, int line) {

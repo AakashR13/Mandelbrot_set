@@ -1,21 +1,21 @@
-            Individual Speedups per trial (Mandelbrot, Triple Mandelbrot):
-Trial 1: Mandelbrot: 221.72, Triple Mandelbrot: 190.69
-Trial 2: Mandelbrot: 231.34, Triple Mandelbrot: 193.13
-Trial 3: Mandelbrot: 240.56, Triple Mandelbrot: 189.26
-Trial 4: Mandelbrot: 242.05, Triple Mandelbrot: 189.68
-Trial 5: Mandelbrot: 239.57, Triple Mandelbrot: 186.93
-Trial 6: Mandelbrot: 238.99, Triple Mandelbrot: 188.24
-Trial 7: Mandelbrot: 227.34, Triple Mandelbrot: 194.32
-Trial 8: Mandelbrot: 227.37, Triple Mandelbrot: 188.14
-Trial 9: Mandelbrot: 236.91, Triple Mandelbrot: 192.91
-Trial 10: Mandelbrot: 231.17, Triple Mandelbrot: 185.54
+Individual Speedups per trial (Mandelbrot, Triple Mandelbrot):
+Trial 1: Mandelbrot: 221.61, Triple Mandelbrot: 197.87
+Trial 2: Mandelbrot: 234.44, Triple Mandelbrot: 194.30
+Trial 3: Mandelbrot: 249.38, Triple Mandelbrot: 193.20
+Trial 4: Mandelbrot: 235.49, Triple Mandelbrot: 196.18
+Trial 5: Mandelbrot: 242.86, Triple Mandelbrot: 195.72
+Trial 6: Mandelbrot: 244.74, Triple Mandelbrot: 196.72
+Trial 7: Mandelbrot: 238.40, Triple Mandelbrot: 201.95
+Trial 8: Mandelbrot: 252.04, Triple Mandelbrot: 192.55
+Trial 9: Mandelbrot: 232.80, Triple Mandelbrot: 198.51
+Trial 10: Mandelbrot: 247.84, Triple Mandelbrot: 199.04
 
 Average Speedups:
-Mandelbrot: 233.70
-Triple Mandelbrot: 189.88
+Mandelbrot: 239.96
+Triple Mandelbrot: 196.61
 
 Average Times (ms):
-CPU Mandelbrot: 117865.00
-CPU Triple Mandelbrot: 180520.20
-GPU Mandelbrot: 504.74
-GPU Triple Mandelbrot: 950.85
+CPU Mandelbrot: 127967.60
+CPU Triple Mandelbrot: 195476.80
+GPU Mandelbrot: 534.02
+GPU Triple Mandelbrot: 994.45

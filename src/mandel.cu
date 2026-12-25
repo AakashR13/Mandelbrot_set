@@ -6,23 +6,28 @@
 #include "save_image.h"
 #include "params.h"
 
+#define ENABLE_STREAMS 0
+#define N_STREAMS 3
 
 // Kernel Params
 struct FractalParams {
-    int scr_width;
-    int scr_height;
+    double scr_width;
+    double scr_height;
     double fr_x_max;
     double fr_x_min;
     double fr_y_max;
     double fr_y_min;
+    double fr_x_dif;
+    double fr_y_dif;
     // double x_scale;
     // double y_scale;
     __host__ __device__ FractalParams() {}
 
     FractalParams(const window<int>& scr, const window<double>& fract)
-    :   scr_width(scr.width()), scr_height(scr.height()),
+    :   scr_width(static_cast<double>(scr.width())), scr_height(static_cast<double>(scr.height())),
         fr_x_max(fract.x_max()), fr_x_min(fract.x_min()),
-        fr_y_max(fract.y_max()), fr_y_min(fract.y_min())
+        fr_y_max(fract.y_max()), fr_y_min(fract.y_min()),
+        fr_x_dif(fr_x_max - fr_x_min), fr_y_dif(fr_y_max - fr_y_min)
         // x_scale(static_cast<double>(scr.width()) * (fract.x_max()-fract.x_min())),
         // y_scale(static_cast<double>(scr.height()) * (fract.y_max()-fract.y_min())) 
         {}
@@ -48,8 +53,8 @@ struct FractalParams {
         double y = tix / win_width;
 
         if(tix < d_params.scr_height * d_params.scr_width){
-            double c_real = (x) / static_cast<double>(d_params.scr_width) * (d_params.fr_x_max - d_params.fr_x_min) + d_params.fr_x_min;
-            double c_imag = (y) / static_cast<double>(d_params.scr_height) * (d_params.fr_y_max - d_params.fr_y_min) + d_params.fr_y_min;
+            double c_real = (x) / (d_params.scr_width) * (d_params.fr_x_dif) + d_params.fr_x_min;
+            double c_imag = (y) / (d_params.scr_height) * (d_params.fr_y_dif) + d_params.fr_y_min;
 
             double z_real=0,z_imag=0;
             // double z_real2=0,z_imag2=0;
@@ -71,7 +76,7 @@ struct FractalParams {
             colors[tix-offset] = iter;
         }
     }
-
+        
 
         __global__ void just_triple_mandelbrot(int* colors, int offset=0) {
         int tix = blockDim.x * blockIdx.x + threadIdx.x + offset;
@@ -79,8 +84,8 @@ struct FractalParams {
         double y = tix / win_width;
 
         if(tix < d_params.scr_height * d_params.scr_width){
-            double c_real = (x) / static_cast<double>(d_params.scr_width) * (d_params.fr_x_max - d_params.fr_x_min) + d_params.fr_x_min;
-            double c_imag = (y) / static_cast<double>(d_params.scr_height) * (d_params.fr_y_max - d_params.fr_y_min) + d_params.fr_y_min;
+            double c_real = (x) / (d_params.scr_width) * (d_params.fr_x_max - d_params.fr_x_min) + d_params.fr_x_min;
+            double c_imag = (y) / (d_params.scr_height) * (d_params.fr_y_max - d_params.fr_y_min) + d_params.fr_y_min;
 
             double z_real=0,z_imag=0;
             double z_imag2=0;
@@ -131,21 +136,31 @@ void fractal(window<int> &scr, window<double> &fract, std::vector<int> &colors,
             //TODO
             int N = 3; //number of streams
             cudaStream_t streams[N];
-            dim3 numBlocksPerStream(numBlocks.x/N);
-
+            dim3 numBlocksPerStream((h_params.scr_width * h_params.scr_height + N - 1) / (N * threadsPerBlock.x));
+                    
             for (int i = 0; i < N; i++)     
                 CUDA_CHECK(cudaStreamCreate(&streams[i]));
 
-            int step = ((params.scr_width*params.scr_height+N-1)/N);
+            int step = (h_params.scr_width*h_params.scr_height+N-1)/N;
 
             for(int i=0;i<N;i++){   
                 size_t offx = step * i;
-                get_number_iterations<<<numBlocksPerStream,threadsPerBlock,0,streams[i%N]>>>(params, d_colors+(offx),func_idx,offx);
+                printf("%d %d\n",i,offx);
+                if(func_idx == 0){
+                    printf("basic\n");
+                    just_basic_mandelbrot<<<numBlocksPerStream,threadsPerBlock,0,streams[i%N]>>>(d_colors,offx);
+                }
+                else if(func_idx == 1){
+                    printf("triple\n");
+                    just_triple_mandelbrot<<<numBlocksPerStream,threadsPerBlock,0,streams[i%N]>>>(d_colors,offx);
+                }
 
                 #if ENABLE_CUDA_CHECK   
                     CUDA_CHECK(cudaGetLastError());         
                 #endif
-
+                if (i == N - 1) {
+                    step = (h_params.scr_width * h_params.scr_height) - offx;
+                }
                 CUDA_CHECK(cudaMemcpyAsync(colors.data()+offx,d_colors+offx, (step*sizeof(int)), cudaMemcpyDeviceToHost,streams[i%N]));
             }
 
@@ -156,7 +171,7 @@ void fractal(window<int> &scr, window<double> &fract, std::vector<int> &colors,
         #else
             if(func_idx == 0)
                 just_basic_mandelbrot<<<numBlocks,threadsPerBlock>>>(d_colors);
-            if(func_idx == 1)
+            else if(func_idx == 1)
                 just_triple_mandelbrot<<<numBlocks,threadsPerBlock>>>(d_colors);
             #if ENABLE_CUDA_CHECK   
                 CUDA_CHECK(cudaGetLastError());         
