@@ -1,32 +1,30 @@
 # Speedup report
 
-- Image: 8192 x 8192, 10 trials per variant
-- GPU: NVIDIA GeForce GTX 1660 Ti; CPU threads: 12
-- Date: 2026-12-25
-- GPU times include device allocation and the copy of 16-bit counts back to a pinned host buffer; allocating that buffer and saving the image are excluded.
-- "% px differ" compares each image with the cpu-1t image, pixel by pixel.
+- Image: 8192 x 8192; 10 timed trials per variant after one discarded warm-up round, variants interleaved within each trial.
+- GPU: NVIDIA GeForce GTX 1660 Ti; SM clock 1455–1920 MHz while busy (median 1920), temperature 38–52 °C.
+- CPU threads: 12. Date: 2026-12-25.
+- Time = wall clock for device allocation, compute and the copy of 16-bit counts to a pinned host buffer. Compute and copy are measured with CUDA events. Allocating the host buffer and saving images are excluded.
+- Speedups use medians. "% px differ" and "max Δ iter" compare iteration counts with cpu-1t, pixel by pixel.
 
 ## mandelbrot
 
-| Variant | Description | Time (ms) | vs cpu-1t | vs cpu-12t | % px differ |
-|---|---|---:|---:|---:|---:|
-| cpu-1t | CPU, 1 thread | 15576.48 ± 344.69 | 1.0x | 0.1x | ref |
-| cpu-12t | CPU, OpenMP, all threads | 2309.68 ± 83.32 | 6.7x | 1.0x | 0.0000 |
-| gpu-basic | GPU, one thread per pixel (double) | 542.40 ± 23.44 | 28.7x | 4.3x | 0.0015 |
-| gpu-streams | GPU, basic kernel over 8 streams, copies overlapped | 524.69 ± 23.84 | 29.7x | 4.4x | 0.0015 |
-| gpu-silver | GPU, Mariani-Silver subdivision (double) | 139.28 ± 6.19 | 111.8x | 16.6x | 0.0015 |
-| gpu-float | GPU, basic kernel in single precision | 50.16 ± 2.61 | 310.5x | 46.0x | 0.1649 |
-| gpu-silver-float | GPU, Mariani-Silver in single precision | 22.07 ± 1.71 | 705.9x | 104.7x | 0.1649 |
+| Variant | Description | Median ms (IQR) | Mean ms | Compute / copy ms | vs cpu-1t | vs cpu-12t | % px differ | max Δ iter |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| cpu-1t | CPU, 1 thread | 13546.20 (13498.32–13633.52) | 13567.93 | – | 1.0x | 0.1x | ref | ref |
+| cpu-12t | CPU, OpenMP, all threads | 1474.56 (1463.91–1482.28) | 1474.63 | – | 9.2x | 1.0x | 0.0000 | 0 |
+| gpu-basic | GPU, one thread per pixel (double) | 505.09 (488.82–508.18) | 500.44 | 492.5 / 11.8 | 26.8x | 2.9x | 0.0015 | 188 |
+| gpu-silver | GPU, Mariani-Silver (double) | 88.90 (88.58–89.16) | 89.04 | 76.8 / 11.8 | 152.4x | 16.6x | 0.0015 | 358 |
+| gpu-float | GPU, one thread per pixel (float) | 35.87 (35.81–35.98) | 35.90 | 23.9 / 11.6 | 377.7x | 41.1x | 0.1649 | 414 |
+| gpu-silver-float | GPU, Mariani-Silver (float) | 17.16 (16.95–17.46) | 17.24 | 5.0 / 11.8 | 789.6x | 85.9x | 0.1649 | 414 |
 
 ## triple_mandelbrot
 
-| Variant | Description | Time (ms) | vs cpu-1t | vs cpu-12t | % px differ |
-|---|---|---:|---:|---:|---:|
-| cpu-1t | CPU, 1 thread | 39609.16 ± 1406.40 | 1.0x | 0.1x | ref |
-| cpu-12t | CPU, OpenMP, all threads | 5837.59 ± 176.26 | 6.8x | 1.0x | 0.0000 |
-| gpu-basic | GPU, one thread per pixel (double) | 962.75 ± 42.47 | 41.1x | 6.1x | 0.0026 |
-| gpu-streams | GPU, basic kernel over 8 streams, copies overlapped | 958.52 ± 45.59 | 41.3x | 6.1x | 0.0026 |
-| gpu-silver | GPU, Mariani-Silver subdivision (double) | 194.06 ± 16.54 | 204.1x | 30.1x | 0.0027 |
-| gpu-float | GPU, basic kernel in single precision | 60.19 ± 2.51 | 658.1x | 97.0x | 0.1847 |
-| gpu-silver-float | GPU, Mariani-Silver in single precision | 22.11 ± 0.80 | 1791.6x | 264.1x | 0.1847 |
+| Variant | Description | Median ms (IQR) | Mean ms | Compute / copy ms | vs cpu-1t | vs cpu-12t | % px differ | max Δ iter |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| cpu-1t | CPU, 1 thread | 34442.80 (34415.50–34447.65) | 34392.67 | – | 1.0x | 0.1x | ref | ref |
+| cpu-12t | CPU, OpenMP, all threads | 3663.06 (3658.56–3675.26) | 3667.68 | – | 9.4x | 1.0x | 0.0000 | 0 |
+| gpu-basic | GPU, one thread per pixel (double) | 844.79 (843.73–847.46) | 845.47 | 833.0 / 11.7 | 40.8x | 4.3x | 0.0026 | 210 |
+| gpu-silver | GPU, Mariani-Silver (double) | 151.73 (150.94–152.38) | 151.68 | 139.9 / 11.7 | 227.0x | 24.1x | 0.0027 | 320 |
+| gpu-float | GPU, one thread per pixel (float) | 41.27 (41.20–41.56) | 41.36 | 29.3 / 11.7 | 834.6x | 88.8x | 0.1847 | 410 |
+| gpu-silver-float | GPU, Mariani-Silver (float) | 18.19 (18.12–18.23) | 18.19 | 6.1 / 11.9 | 1893.4x | 201.4x | 0.1847 | 410 |
 

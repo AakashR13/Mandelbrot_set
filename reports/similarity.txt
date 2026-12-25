@@ -1,20 +1,18 @@
-Pixel comparison against cpu-1t
+Iteration counts compared with cpu-1t, pixel by pixel
 
 mandelbrot (8192x8192)
-  variant             % pixels differ  mean abs diff  max diff
-  cpu-12t                     0.0000%         0.0000         0
-  gpu-basic                   0.0015%         0.0004       242
-  gpu-float                   0.1649%         0.0538       242
-  gpu-silver-float            0.1649%         0.0538       242
-  gpu-silver                  0.0015%         0.0004       242
-  gpu-streams                 0.0015%         0.0004       242
+  variant             % pixels differ  mean |d iter|  max |d iter|
+  cpu-12t                     0.0000%         0.0000             0
+  gpu-basic                   0.0015%         0.0003           188
+  gpu-float                   0.1649%         0.0656           414
+  gpu-silver-float            0.1649%         0.0657           414
+  gpu-silver                  0.0015%         0.0004           358
 
 triple_mandelbrot (8192x8192)
-  variant             % pixels differ  mean abs diff  max diff
-  cpu-12t                     0.0000%         0.0000         0
-  gpu-basic                   0.0026%         0.0008       242
-  gpu-float                   0.1847%         0.0633       242
-  gpu-silver-float            0.1847%         0.0633       242
-  gpu-silver                  0.0027%         0.0008       242
-  gpu-streams                 0.0026%         0.0008       242
+  variant             % pixels differ  mean |d iter|  max |d iter|
+  cpu-12t                     0.0000%         0.0000             0
+  gpu-basic                   0.0026%         0.0008           210
+  gpu-float                   0.1847%         0.0799           410
+  gpu-silver-float            0.1847%         0.0800           410
+  gpu-silver                  0.0027%         0.0009           320
 
