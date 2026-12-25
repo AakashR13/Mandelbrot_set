@@ -113,3 +113,30 @@ void save_counts(window<int> &scr, const uint16_t *counts, const char *fname) {
     png_destroy_write_struct(&png, &info);
     std::fclose(fp);
 }
+
+void save_rgba(const uint8_t *rgba, int width, int height, const char *fname) {
+    FILE *fp = std::fopen(fname, "wb");
+    if (!fp) {
+        std::cerr << "Failed to open " << fname << " for writing." << std::endl;
+        return;
+    }
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    png_infop info = png ? png_create_info_struct(png) : nullptr;
+    if (!png || !info || setjmp(png_jmpbuf(png))) {
+        std::cerr << "Failed to save image to " << fname << "." << std::endl;
+        png_destroy_write_struct(&png, &info);
+        std::fclose(fp);
+        return;
+    }
+    png_init_io(png, fp);
+    png_set_compression_level(png, 6);
+    png_set_IHDR(png, info, width, height, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
+                 PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_write_info(png, info);
+    png_set_filler(png, 0, PNG_FILLER_AFTER);   // input rows are RGBA; drop the alpha byte
+    for (int i = 0; i < height; ++i)
+        png_write_row(png, rgba + (size_t)i * width * 4);
+    png_write_end(png, nullptr);
+    png_destroy_write_struct(&png, &info);
+    std::fclose(fp);
+}

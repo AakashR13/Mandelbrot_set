@@ -12,4 +12,7 @@ void plot(window<int> &scr, const uint16_t *colors, int iter_max, const char *fn
 // Raw iteration counts as a lossless 16-bit greyscale PNG (same orientation as plot).
 void save_counts(window<int> &scr, const uint16_t *counts, const char *fname);
 
+// RGBA pixels (4 bytes each), top row first, as written by the GPU renderer.
+void save_rgba(const uint8_t *rgba, int width, int height, const char *fname);
+
 #endif

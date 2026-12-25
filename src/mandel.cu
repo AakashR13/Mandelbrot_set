@@ -7,16 +7,18 @@
 
 #include "gpu_utils.cuh"
 #include "fractal_kernels.cuh"
+#include "render.cuh"
 #include "window.h"
 #include "save_image.h"
 #include "params.h"
 #include "cli.h"
 
-// GPU implementation. Usage: mandelbrot_acc <basic|silver|float|silver-float> [--size N] [--out DIR] [--no-save] [--save-counts]
+// GPU implementation. Usage: mandelbrot_acc <basic|silver|float|silver-float|render> [--size N] [--out DIR] [--no-save] [--save-counts]
 //   basic   - one thread per pixel, double precision
 //   silver  - Mariani-Silver border-tracing subdivision, double precision
 //   float   - basic kernel in single precision
 //   silver-float - Mariani-Silver in single precision
+//   render  - not a benchmark: smooth-coloured images (res/<fractal>_smooth.png)
 
 enum class Mode { Basic, Silver, Float, SilverFloat };
 
@@ -140,11 +142,37 @@ static void fractal(window<int>& scr, window<double>& fract, Mode mode, const Op
     out << variant << "," << name << "," << scr.width() << "," << ms << "," << compute_ms << "," << copy_ms << "\n";
 }
 
+// Smooth-coloured images of both fractals (double precision), for display.
+static int render_images(const Options& opt) {
+    View views[2];
+    views[0].cx = -0.5; views[0].scale = 3.4; views[0].power = 2;   // same region as the benchmark
+    views[1].cx = 0.0;  views[1].scale = 3.0; views[1].power = 3;
+    const char* names[2] = {"mandelbrot", "triple_mandelbrot"};
+    for (int k = 0; k < 2; k++) {
+        View v = views[k];
+        v.width = v.height = opt.size;
+        v.iter_max = kDefaultIter;
+        const size_t n = static_cast<size_t>(v.width) * v.height;
+        uchar4* d_rgba;
+        CUDA_CHECK(cudaMalloc(&d_rgba, n * sizeof(uchar4)));
+        render(d_rgba, v, Precision::Double);
+        CUDA_CHECK(cudaGetLastError());
+        std::vector<uchar4> rgba(n);
+        CUDA_CHECK(cudaMemcpy(rgba.data(), d_rgba, n * sizeof(uchar4), cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaFree(d_rgba));
+        const std::string fname = opt.res(std::string(names[k]) + "_smooth.png");
+        save_rgba(reinterpret_cast<const uint8_t*>(rgba.data()), v.width, v.height, fname.c_str());
+        std::cout << "Saved " << fname << std::endl;
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
-    static const char* usage = "Usage: mandelbrot_acc <basic|silver|float|silver-float> [--size N] [--out DIR] [--no-save] [--save-counts]";
+    static const char* usage = "Usage: mandelbrot_acc <basic|silver|float|silver-float|render> [--size N] [--out DIR] [--no-save] [--save-counts]";
     Options opt = parse_options(argc, argv, usage);
     if (opt.mode.empty()) opt.mode = "basic";
     const char* arg = opt.mode.c_str();
+    if (opt.mode == "render") return render_images(opt);
     Mode mode;
     if      (!std::strcmp(arg, "basic"))   mode = Mode::Basic;
     else if (!std::strcmp(arg, "silver"))  mode = Mode::Silver;
