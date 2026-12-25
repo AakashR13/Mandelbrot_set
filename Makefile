@@ -42,6 +42,13 @@ run-cpu:
 run-gpu:
 	@for m in $(GPU_MODES); do $(OUTPUT_DIR)/mandelbrot_acc $$m --save-counts || exit 1; done
 
+# End-to-end output checks at small sizes (test-cpu needs no GPU)
+test: build build-gpu
+	$(PY) tests/check_outputs.py
+
+test-cpu: build
+	$(PY) tests/check_outputs.py --cpu-only
+
 check:
 	$(PY) similarity.py
 
@@ -59,9 +66,9 @@ profiler:
 	ncu-ui $(REP_DIR)/ncu-rep.ncu-rep
 
 clean:
-	rm -rf $(OUTPUT_DIR) $(RES_DIR)
+	rm -rf $(OUTPUT_DIR) $(RES_DIR) build
 
 clean-reports:
 	rm -rf $(REP_DIR)
 
-.PHONY: all prepare venv build build-gpu run run-cpu run-gpu check bench-quick bench profiler clean clean-reports
+.PHONY: all prepare venv build build-gpu run run-cpu run-gpu test test-cpu check bench-quick bench profiler clean clean-reports
